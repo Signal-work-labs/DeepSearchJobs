@@ -246,7 +246,9 @@ class Handler(BaseHTTPRequestHandler):
                 listing = flow.listing_loader(value)
                 value = listing.title + " · " + listing.company + " · " + value
             bank.edit(account, action, value, "Considering" if action == "track" else "")
-            return self.respond(303, b"", location="/match/career")
+            section = {"track":"#tracker", "update":"#tracker", "fact":"#accomplishments",
+                       "edit":"#accomplishments", "salary":"#preferences"}.get(action, "")
+            return self.respond(303, b"", location="/match/career" + section)
         if self.command != "GET":
             raise LookupError("Not found.")
         items = bank.edit(account, "list", "")
@@ -299,7 +301,9 @@ class Handler(BaseHTTPRequestHandler):
                              f"and how you know the outcome. Use only what you can demonstrate.</p>{edit}{remove}</section>")
             else:
                 title, _, ref = value.rpartition(" · ")
-                review = f'<a href="/match/fit?{escape(urlencode({"listing":ref}), quote=True)}">Recheck listing</a>' if PATH.fullmatch(ref) else ""
+                links = escape(urlencode({"listing":ref}), quote=True)
+                review = (f'<a href="/match/fit?{links}">Recheck listing</a> · '
+                          f'<a href="/match?{links}">Tailor résumé for this job</a>') if PATH.fullmatch(ref) else ""
                 steps = {"Considering":"Confirm eligibility and compensation.", "Preparing":"Pick your strongest relevant evidence.",
                          "Applied":"Note the date privately and decide when to follow up.", "Interviewing":"Practice a result you can substantiate.",
                          "Closed":"Review what you learned for the next role."}
@@ -317,9 +321,9 @@ class Handler(BaseHTTPRequestHandler):
         clear_form = self.form("/match/career/save", "Delete all career data", fields={"action":"clear"},
                            inner='<label>Type CLEAR to confirm <input name="value" required maxlength="5"></label>', subtle=True)
         return self.page("Career workspace", "<p>Private to this Google account, stored here until you delete it. "
-                         "Do not enter customer names, secrets, or private employer information.</p>" + salary_form +
-                         "<h2>Accomplishment bank</h2>" + form + "".join(facts)
-                         + "<h2>My application tracker</h2>" + ("".join(tracker) or "<p>Save a role from its fit check. Nothing is sent to employers.</p>")
+                         "Do not enter customer names, secrets, or private employer information.</p>" + '<h2 id="preferences">Salary preference</h2>' + salary_form +
+                         '<h2 id="accomplishments">Accomplishment bank</h2>' + form + "".join(facts)
+                         + '<h2 id="tracker">My application tracker</h2>' + ("".join(tracker) or "<p>Save a role from its fit check. Nothing is sent to employers.</p>")
                          + '<h2>My data</h2><p><a href="/match/career/export">Export career data</a></p>' + clear_form)
 
     def handle_portal(self):
