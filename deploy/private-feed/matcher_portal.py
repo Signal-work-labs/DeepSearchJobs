@@ -257,7 +257,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, json.dumps(records, ensure_ascii=False), "application/json", download="career-workspace.json")
         if route == "/match/fit":
             ref = self.only_query(query, "listing")
-            listing = flow.listing_loader(ref)
+            try:
+                listing = flow.listing_loader(ref)
+            except (ValueError, OSError, LookupError):
+                return self.page("Listing could not be verified",
+                                 '<p>It may have expired, changed eligibility, or be temporarily unavailable. '
+                                 'Do not assume it is still open.</p><p><a href="/jobs">Back to India jobs</a></p>', 400)
             day = lambda x: datetime.fromtimestamp(x, timezone.utc).strftime("%d %b %Y") if x else "Not listed"
             excerpts = []
             for requirement, matches in role_fit(listing, items):

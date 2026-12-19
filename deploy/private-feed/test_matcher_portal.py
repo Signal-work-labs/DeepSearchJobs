@@ -255,3 +255,14 @@ class TestPortal(unittest.TestCase):
         self.assertIn(b"Unknown for comparison", fit)
         self.assertIn(b"No matching saved fact", fit)
         self.assertNotIn(b"No fit", fit)
+
+
+    def test_career_unverified_listing_is_not_called_open(self):
+        def unavailable(_):
+            raise ValueError("This listing is no longer open.")
+        self.workflow.listing_loader = unavailable
+        status, _, fit = self.req("/match/fit?" + urlencode({"listing":REF}), 1)
+        self.assertEqual(status, 400)
+        self.assertIn(b"Listing could not be verified", fit)
+        self.assertNotIn(b"India eligibility confirmed", fit)
+        self.assertNotIn(b"Save to my tracker", fit)

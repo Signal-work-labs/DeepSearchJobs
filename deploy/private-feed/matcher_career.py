@@ -48,6 +48,10 @@ class CareerWorkspace:
                 value = " ".join(value.split())
                 if not 5 <= len(value) <= 500:
                     raise ValueError("Enter between 5 and 500 characters.")
+                if action == "track" and db.execute(
+                    "SELECT 1 FROM private_career WHERE account=? AND kind='track' AND value=?", (account, value)
+                ).fetchone():
+                    return []
                 if db.execute("SELECT count(*) FROM private_career WHERE account=? AND kind=?",
                               (account, action)).fetchone()[0] >= LIMIT:
                     raise ValueError("Delete an old item first.")
