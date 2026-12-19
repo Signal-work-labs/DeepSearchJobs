@@ -1,4 +1,5 @@
 import email.message
+from hashlib import sha256
 import json
 from http.client import HTTPConnection
 from io import BytesIO
@@ -33,9 +34,11 @@ class FixtureWorker:
 
     def clear_workspace(self):
         self.records = {}
+        self.source_document = None
 
     def upload(self, document, kind):
         assert (kind == "docx" and document.startswith(b"PK")) or (kind == "pdf" and document.startswith(b"%PDF-"))
+        self.source_document = document
         ident = f"1{self.label}111111-1111-1111-1111-111111111111"
         return {"processing_status":"ready","resume_id":ident}
 
@@ -100,7 +103,7 @@ class TestPortal(unittest.TestCase):
         self.addCleanup(self.portal.server_close)
         self.addCleanup(self.portal.shutdown)
 
-    def req(self, route, user=None, *, method="GET", data=None, mime=None):
+    def req(self, route, user=None, *, method="GET", data=None, mime=None, disposition=None):
         headers = {"Content-Type":mime} if mime else {}
         if user:
             headers["Authorization"] = "Bearer " + tuple(TOKENS)[user-1]
@@ -109,6 +112,10 @@ class TestPortal(unittest.TestCase):
             conn.request(method,route,body=data,headers=headers)
             got = conn.getresponse()
             self.assertEqual(got.getheader("Cache-Control"),"private, no-store")
+            if disposition:
+                self.assertEqual(got.getheader("Content-Type"), "application/pdf")
+                self.assertTrue(got.getheader("Content-Disposition").startswith(disposition + "; "))
+                self.assertIn("frame-ancestors 'none'", got.getheader("Content-Security-Policy"))
             return got.status, got.getheader("Location"), got.read()
         finally:
             conn.close()
@@ -116,13 +123,13 @@ class TestPortal(unittest.TestCase):
     def tokens(self, html):
         return re.findall(b'name="csrf" value="([^"]+)"',html)
 
-    def submit(self, user, *, kind="docx", ref=REF):
+    def submit(self, user, *, kind="docx", ref=REF, document=None):
         view = {"listing":ref}
         status, _, html = self.req("/match?" + urlencode(view),user)
         self.assertEqual(status,200)
         csrf, = self.tokens(html)
         boundary = token_hex(15)
-        fields = [(x,v.encode()) for x,v in view.items()] + [("csrf",csrf),("document",make_docx() if kind == "docx" else resume_pdf({"personalInfo":{"name":"Fictional applicant"}}))]
+        fields = [(x,v.encode()) for x,v in view.items()] + [("csrf",csrf),("document", document if document is not None else (make_docx() if kind == "docx" else resume_pdf({"personalInfo":{"name":"Fictional applicant"}})))]
         data = []
         for key,value in fields:
             filename = f'; filename="sample.{kind}"' if key == "document" else ""
@@ -218,6 +225,36 @@ class TestPortal(unittest.TestCase):
         _,erase=self.tokens(html)
         self.assertEqual(self.post("/match/erase",1,erase,loc.split("=")[1])[0],200)
         self.assertEqual(self.req(original,1)[0],404)
+
+    def test_pdf_previews_bind_two_same_named_uploads_to_separate_drafts(self):
+        originals = [resume_pdf({"personalInfo": {"name": "Original Fixture " + str(i)}}) for i in (1, 2)]
+        one, two = [self.submit(i, kind="pdf", document=originals[i-1]) for i in (1, 2)]
+        self.assertEqual(self.req(one.replace("/draft", "/pdf-preview"), 1)[0], 404)
+        self.workflow.tick()
+        self.workflow.tick()
+        for user, own, other in ((1, one, two), (2, two, one)):
+            status, _, html = self.req(own, user)
+            self.assertEqual(status, 200)
+            self.assertIn(sha256(originals[user-1]).hexdigest()[:12].encode(), html)
+            self.assertNotIn(sha256(originals[2-user]).hexdigest()[:12].encode(), html)
+            self.assertIn(b"Preview tailored PDF", html)
+            self.assertIn(b"Preview original PDF", html)
+            inline_original = own.replace("/draft", "/original-preview")
+            inline_tailored = own.replace("/draft", "/pdf-preview")
+            self.assertEqual(self.req(inline_original, user, disposition="inline")[2], originals[user-1])
+            self.assertEqual(self.req(own.replace("/draft", "/original"), user, disposition="attachment")[2], originals[user-1])
+            self.assertEqual(self.req(own.replace("/draft", "/pdf"), user)[0], 404)
+            self.assertEqual(self.tenant["matcher-" + ("one" if user == 1 else "two")].source_document, originals[user-1])
+            tailored = self.req(inline_tailored, user, disposition="inline")[2]
+            self.assertNotEqual(tailored, originals[user-1])
+            self.assertIn(f"Fictional Applicant {user}", PdfReader(BytesIO(tailored)).pages[0].extract_text())
+            for path in ("/original-preview", "/pdf-preview"):
+                self.assertEqual(self.req(other.replace("/draft", path), user)[0], 404)
+                self.assertEqual(self.req(own.replace("/draft", path))[0], 403)
+            approval, _ = self.tokens(html)
+            self.assertEqual(self.post("/match/approve", user, approval, own.split("=")[1])[0], 303)
+            self.workflow.tick()
+            self.assertEqual(self.req(own.replace("/draft", "/pdf"), user, disposition="attachment")[2], tailored)
 
     def test_removed_account_loses_access_without_affecting_teammate(self):
         one, two = self.submit(1), self.submit(2)

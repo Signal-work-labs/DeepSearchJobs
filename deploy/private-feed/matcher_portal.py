@@ -17,7 +17,7 @@ from matcher_listings import ORIGIN, PATH
 from matcher_queue import QueueFull
 from matcher_upload_guard import COMPRESSED
 
-GET = {"/match", "/match/draft", "/match/pdf", "/match/original", "/match/fit", "/match/career", "/match/career/export"}
+GET = {"/match", "/match/draft", "/match/pdf", "/match/original", "/match/original-preview", "/match/pdf-preview", "/match/fit", "/match/career", "/match/career/export"}
 POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save"}
 DRAFT = re.compile(r"[0-9a-f]{32}\Z")
 MULTIPART = re.compile(r'multipart/form-data;\s*boundary=("?[A-Za-z0-9._-]{1,70}"?)\Z', re.IGNORECASE)
@@ -73,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def respond(self, status, text, mime="text/html; charset=utf-8", location=None, download="tailored-resume.pdf"):
+    def respond(self, status, text, mime="text/html; charset=utf-8", location=None, download="tailored-resume.pdf", *, inline_pdf=False):
         raw = text.encode() if isinstance(text, str) else text
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -84,7 +84,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         if mime == "application/pdf" or mime == "application/json":
-            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+            disposition = "inline" if inline_pdf and mime == "application/pdf" else "attachment"
+            self.send_header("Content-Disposition", f'{disposition}; filename="{download}"')
         if location:
             self.send_header("Location", location)
         self.end_headers()
@@ -176,8 +177,18 @@ class Handler(BaseHTTPRequestHandler):
         link = "/match/draft?draft=" + ident
         erase = self.form("/match/erase", "Delete draft and résumé", fields={"draft": ident}, subtle=True)
         state = draft["state"]
-        original_link = (f'<p><a href="/match/original?draft={ident}">Download original PDF (unchanged)</a></p>'
-                         if draft.get("has_original_pdf") else "")
+        original_link = (
+            '<section aria-label="Original uploaded PDF"><h2>Original uploaded PDF</h2>'
+            f'<p class="muted">File reference: <code>{escape(draft["original_pdf_ref"])}</code>. '
+            'This is the exact PDF uploaded for this draft, not the tailored version.</p>'
+            f'<div class="actions"><a href="/match/original-preview?draft={ident}" target="_blank" '
+            'rel="noopener noreferrer">Preview original PDF ↗</a>'
+            f'<a href="/match/original?draft={ident}">Download original PDF (unchanged)</a></div>'
+            '<p class="muted">If your browser cannot show the preview, download the PDF and open it on your device.</p></section>'
+            if draft.get("has_original_pdf") else "")
+        tailored_link = (
+            f'<a href="/match/pdf-preview?draft={ident}" target="_blank" rel="noopener noreferrer">'
+            'Preview tailored PDF ↗</a>')
         if state in {"queued", "matching", "approving"}:
             return self.page("Working on your draft",
                 f'<p>Tailoring for <a href="{escape(ORIGIN + draft["listing_ref"], quote=True)}" target="_blank" rel="noopener noreferrer">the job you chose ↗</a>. '
@@ -189,13 +200,14 @@ class Handler(BaseHTTPRequestHandler):
                 "Delete this attempt, then upload a text-based PDF or a Word file.</p>" + original_link + erase)
         if state == "failed":
             return self.page("Couldn’t finish this draft",
-                "<p>Delete this attempt and try another PDF or Word file. Nothing was sent to an employer.</p>" + erase)
+                "<p>Delete this attempt and try another PDF or Word file. Nothing was sent to an employer.</p>" + original_link + erase)
         listing = draft["listing"]
         summary = (f"<p>Tailored for <strong>{escape(listing.title)}</strong> · {escape(listing.company)}<br>"
                    "<small>Listing from Himalayas. Use this draft for this job only.</small></p>")
         if state == "approved":
             return self.page("Your draft is approved", summary +
                 f'<div class="actions"><a class="button" href="/match/pdf?draft={ident}">Download tailored PDF</a>'
+                + tailored_link +
                 f'<a href="{escape(listing.apply_url, quote=True)}" target="_blank" rel="noopener noreferrer">Open employer application ↗</a></div>'
                 + "<p class='muted'>Review the downloaded PDF before applying. Nothing was submitted.</p>" + original_link + erase)
         review = draft["review"]
@@ -250,10 +262,13 @@ class Handler(BaseHTTPRequestHandler):
         sections.append("</section>")
         if review.get("customSections") and not pdf_sections:
             return self.page("This draft needs manual review",summary + "".join(sections) +
-                "<p>This version cannot export custom sections.</p>" + erase)
+                "<p>This version cannot export custom sections.</p>" + original_link + erase)
         return self.page("Review your tailored draft", summary +
             "<p>Check dates, skills, and achievements against your original résumé before approving.</p>" +
-            "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) + original_link + erase)
+            '<section aria-label="Tailored PDF preview"><h2>Tailored PDF preview</h2><p>' + tailored_link +
+            '</p><p class="muted">Opens in a new tab. If the PDF does not open on this device, use the text review below. '
+            'The separate download button appears after you approve. Nothing has been submitted.</p></section>' +
+            original_link + "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) + erase)
 
     def career(self, route, query, flow):
         bank = self.server.career
@@ -424,6 +439,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise LookupError("Draft not found.")
                 if route == "/match/pdf":
                     return self.respond(200, flow.export(self.identity, ident), "application/pdf")
+                if route == "/match/pdf-preview":
+                    return self.respond(200, flow.preview_pdf(self.identity, ident), "application/pdf", inline_pdf=True)
+                if route == "/match/original-preview":
+                    return self.respond(200, flow.original_pdf(self.identity, ident), "application/pdf",
+                                        download="original-resume.pdf", inline_pdf=True)
                 if route == "/match/original":
                     return self.respond(200, flow.original_pdf(self.identity, ident), "application/pdf", download="original-resume.pdf")
                 return self.draft_ui(ident, flow.inspect(self.identity, ident))
