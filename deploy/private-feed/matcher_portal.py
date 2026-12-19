@@ -182,11 +182,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.page("Working on your draft",
                 f'<p>Tailoring for <a href="{escape(ORIGIN + draft["listing_ref"], quote=True)}" target="_blank" rel="noopener noreferrer">the job you chose ↗</a>. '
                 'This usually takes a few minutes. You can come back to this page.</p>'
-                f'<p><a href="{link}">Refresh status</a></p>' + erase)
+                f'<p><a href="{link}">Refresh status</a></p>' + original_link + erase)
         if state == "unreadable":
             return self.page("Couldn’t read the résumé",
                 "<p>For PDF, use an unlocked file with selectable text, not a scan. "
-                "Delete this attempt, then upload a text-based PDF or a Word file.</p>" + erase)
+                "Delete this attempt, then upload a text-based PDF or a Word file.</p>" + original_link + erase)
         if state == "failed":
             return self.page("Couldn’t finish this draft",
                 "<p>Delete this attempt and try another PDF or Word file. Nothing was sent to an employer.</p>" + erase)
@@ -195,9 +195,9 @@ class Handler(BaseHTTPRequestHandler):
                    "<small>Listing from Himalayas. Use this draft for this job only.</small></p>")
         if state == "approved":
             return self.page("Your draft is approved", summary +
-                f'<p><a class="button" href="/match/pdf?draft={ident}">Download tailored PDF</a>'
-                f'<a href="{escape(listing.apply_url, quote=True)}" target="_blank" rel="noopener noreferrer">Apply for this job ↗</a></p>'
-                + original_link + erase)
+                f'<div class="actions"><a class="button" href="/match/pdf?draft={ident}">Download tailored PDF</a>'
+                f'<a href="{escape(listing.apply_url, quote=True)}" target="_blank" rel="noopener noreferrer">Open employer application ↗</a></div>'
+                + "<p class='muted'>Review the downloaded PDF before applying. Nothing was submitted.</p>" + original_link + erase)
         review = draft["review"]
         info = review.get("personalInfo", {})
         sections = [f'<section><h2>{escape(info.get("name", ""))}</h2>']
