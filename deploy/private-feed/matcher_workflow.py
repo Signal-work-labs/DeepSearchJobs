@@ -6,6 +6,7 @@ the worker receives document data; the listing loader receives only a public
 job reference. Never expose this class without the authenticated gateway.
 """
 from copy import deepcopy
+from hashlib import sha256
 import json
 import logging
 from dataclasses import dataclass
@@ -105,7 +106,8 @@ class MatcherWorkflow:
             draft = self._owned(identity, ident)
             return {"id": draft.id, "state": draft.state, "review": deepcopy(draft.review),
                     "listing": draft.listing, "listing_ref": draft.listing_ref, "expires": int(draft.expires),
-                    "has_original_pdf": draft.original_pdf is not None}
+                    "has_original_pdf": draft.original_pdf is not None,
+                    "original_pdf_ref": sha256(draft.original_pdf).hexdigest()[:12] if draft.original_pdf is not None else None}
 
     def approve(self, identity, ident):
         with self.lock:
@@ -127,6 +129,16 @@ class MatcherWorkflow:
                 raise LookupError("Approved draft not found")
             # Render the exact in-memory snapshot the worker approved. No
             # worker traffic or identity header is needed during download.
+            snapshot = deepcopy(draft.review)
+        return resume_pdf(snapshot)
+
+    def preview_pdf(self, identity, ident):
+        from matcher_export import resume_pdf
+
+        with self.lock:
+            draft = self._owned(identity, ident)
+            if draft.state not in {"review", "approved"} or draft.review is None:
+                raise LookupError("Tailored preview not available")
             snapshot = deepcopy(draft.review)
         return resume_pdf(snapshot)
 
