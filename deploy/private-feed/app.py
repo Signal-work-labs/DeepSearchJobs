@@ -103,15 +103,57 @@ def listing_ref(guid):
     path = guid[len(ORIGIN):]
     return path if LISTING_PATH.fullmatch(path) else None
 
-def row(job):
-    if not explicitly_india(job):
+# Local facets describe only displayed titles and listing-level city metadata.
+ROLE_GROUPS = {
+    "ai": ("AI & data", r"\b(?:ai|ml|llm|data|machine learning|artificial intelligence)\b"),
+    "engineering": ("Software & infrastructure", r"\b(?:engineer(?:ing)?|developer|sre|devops|platform|software|programmer)\b"),
+    "product": ("Product & design", r"\b(?:product|designer?|ux|ui)\b"),
+    "sales": ("Sales & customer success", r"\b(?:sales|account executive|customer (?:success|support))\b"),
+    "other": ("Other or unclear", ""),
+}
+UNKNOWN_CITY = "_unknown"
+MAX_DATE = 4102444800
+
+def role_group(title):
+    if isinstance(title, str):
+        for key, (_, pattern) in ROLE_GROUPS.items():
+            if pattern and re.search(pattern, title[:240], re.IGNORECASE):
+                return key
+    return "other"
+
+def city_label(job):
+    # No fallback to company headquarters, title text or eligibility country.
+    city = job.get("city")
+    if not isinstance(city, str):
+        return ""
+    city = " ".join(city.split())
+    if len(city) > 48 or not re.fullmatch(r"[^\W\d_][^\d<>:/@()]{1,47}", city):
+        return ""
+    if city.casefold() in {"in", "ind", "india", "global", "anywhere", "remote", "worldwide", "not specified", "unknown", "n/a"}:
+        return ""
+    if not all(c.isalpha() or c in " .-’'" for c in city):
+        return ""
+    return city
+
+def feed_time(raw):
+    return raw if type(raw) in (int, float) and 0 < raw < MAX_DATE else None
+
+def has_date_conflict(job, now):
+    published = feed_time(job.get("pubDate"))
+    expiry = feed_time(job.get("expiryDate"))
+    return published is not None and (published > now or (expiry is not None and published >= expiry))
+
+def visible_job(job, now):
+    if not explicitly_india(job) or not safe_link(job.get("applicationLink")):
+        return False
+    expiry = feed_time(job.get("expiryDate"))
+    return expiry is None or expiry > now
+
+def row(job, now=None):
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    if not visible_job(job, now):
         return ""
     href = safe_link(job.get("applicationLink"))
-    if not href:
-        return ""
-    expiry = job.get("expiryDate")
-    if type(expiry) in (int, float) and 0 < expiry <= datetime.now(timezone.utc).timestamp():
-        return ""
     title = escape(str(job.get("title") or "Untitled role")[:240])
     company = escape(str(job.get("companyName") or "Not specified")[:150])
     kind = escape(str(job.get("employmentType") or "Not specified")[:80])
@@ -122,16 +164,26 @@ def row(job):
         tag for tag in raw_levels[:12] if isinstance(tag, str) and tag in PROVIDER_LEVELS
     ))
     experience_text = " / ".join(known_levels) if known_levels else "Experience not listed"
-    published = job.get("pubDate")
+    published = feed_time(job.get("pubDate"))
+    expiry = feed_time(job.get("expiryDate"))
+    date_conflict = has_date_conflict(job, now)
     posted = ""
-    if type(published) in (int, float) and 0 < published < 4102444800:
-        posted = " · " + datetime.fromtimestamp(published, timezone.utc).strftime("%d %b %Y")
+    if published is not None and not date_conflict:
+        posted = " · Posted " + datetime.fromtimestamp(published, timezone.utc).strftime("%d %b %Y")
+    if date_conflict:
+        status = "Feed dates disagree"
+    elif expiry is None:
+        status = "Feed closing date not listed"
+    else:
+        status = "Feed closing date " + datetime.fromtimestamp(expiry, timezone.utc).strftime("%d %b %Y")
+    city = city_label(job)
+    city_text = f"Listed city: {escape(city)}" if city else "City not specified"
     ref = listing_ref(job.get("guid")) if MATCHER_LINK else None
     tailor = f'<a href="/match?{escape(urlencode({"listing": ref}), quote=True)}">Tailor résumé for this job</a>' if ref else ""
     assess = f'<a href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Should I apply?</a>' if ref else ""
-    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {experience_text}</p></div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">View listing ↗</a>{assess}{tailor}</div></article>'
+    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p></div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">View listing ↗</a>{assess}{tailor}</div></article>'
 
-def shell(q, body, experience=""):
+def shell(q, body, experience="", facets=""):
     options = "".join(
         f'<option value="{key}"{" selected" if experience == key else ""}>{label}</option>'
         for key, (label, _) in EXPERIENCE.items()
@@ -145,18 +197,60 @@ def shell(q, body, experience=""):
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
 <title>DeepSearchJobs · Private feed mode</title>
 <style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f7f6f1;color:#1f2923;font:16px/1.5 system-ui,sans-serif}}main{{max-width:820px;margin:auto;padding:32px 18px 60px}}header{{padding-bottom:16px;border-bottom:1px solid #cdd4cb}}h1{{font-size:clamp(30px,6vw,52px);letter-spacing:-.04em;margin:.12em 0}}header p{{margin:.2em 0}}.eyebrow{{font-size:.8rem;text-transform:uppercase;letter-spacing:.12em}}form{{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,max-content) auto;gap:10px;margin:20px 0 6px;align-items:end}}form label{{display:block;font-size:.85rem;font-weight:600;margin-bottom:4px}}input,select{{width:100%;min-width:0;background:white;border:1px solid #707d72;padding:11px;font:inherit;border-radius:6px}}button{{border:0;background:#254c38;color:white;border-radius:6px;padding:11px 16px;font:inherit}}a{{color:#254c38;text-underline-offset:3px}}article{{padding:14px 0;border-bottom:1px solid #cdd4cb;display:flex;justify-content:space-between;align-items:center;gap:16px}}article h2{{font-size:1.05rem;margin:0}}article p{{margin:.12em 0;color:#45524a;font-size:.9rem}}article a{{white-space:nowrap}}nav{{display:flex;gap:16px;margin-top:18px}}.filter-note{{margin:0 0 18px;color:#45524a;font-size:.85rem}}@media(max-width:490px){{form{{grid-template-columns:minmax(0,1fr) auto}}form>div:first-child{{grid-column:1/-1}}article{{align-items:flex-start;flex-direction:column;gap:6px}}}}
+*{{box-sizing:border-box}}body{{margin:0;background:#f7f6f1;color:#1f2923;font:16px/1.5 system-ui,sans-serif}}main{{max-width:820px;margin:auto;padding:32px 18px 60px}}header{{padding-bottom:16px;border-bottom:1px solid #cdd4cb}}h1{{font-size:clamp(30px,6vw,52px);letter-spacing:-.04em;margin:.12em 0}}header p{{margin:.2em 0}}.eyebrow{{font-size:.8rem;text-transform:uppercase;letter-spacing:.12em}}form{{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,max-content) auto;gap:10px;margin:20px 0 6px;align-items:end}}form label{{display:block;font-size:.85rem;font-weight:600;margin-bottom:4px}}input,select{{width:100%;min-width:0;background:white;border:1px solid #707d72;padding:11px;font:inherit;border-radius:6px}}button{{border:0;background:#254c38;color:white;border-radius:6px;padding:11px 16px;font:inherit}}a{{color:#254c38;text-underline-offset:3px}}article{{padding:14px 0;border-bottom:1px solid #cdd4cb;display:flex;justify-content:space-between;align-items:center;gap:16px}}article h2{{font-size:1.05rem;margin:0}}article p{{margin:.12em 0;color:#45524a;font-size:.9rem}}article>div{{min-width:0}}article h2{{overflow-wrap:anywhere}}article a{{overflow-wrap:anywhere}}nav{{display:flex;gap:16px;margin-top:18px}}.filter-note{{margin:0 0 18px;color:#45524a;font-size:.85rem}}@media(max-width:490px){{form{{grid-template-columns:minmax(0,1fr) auto}}form>div:first-child{{grid-column:1/-1}}article{{align-items:flex-start;flex-direction:column;gap:6px}}}}
 .resume-card{{margin:20px 0 24px;padding:16px 18px;border:1px solid #cdd4cb;border-radius:8px;background:#fffdf8}}
 .resume-card p{{font-size:.92rem;margin:0;color:#45524a}}.resume-links{{display:flex;flex-wrap:wrap;gap:0 14px}}.resume-links a{{display:inline-flex;align-items:center;min-height:44px}}.actions{{display:flex;flex-direction:column;align-items:flex-end;gap:4px}}@media(max-width:490px){{.actions{{align-items:flex-start}}}}
+.facets{{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;margin-top:8px}}.filter-section{{padding:12px 14px;border:1px solid #cdd4cb;border-radius:8px;background:#fffdf8}}.filter-section h2{{font-size:1rem;margin:0}}.filter-section .filter-note{{margin:3px 0 8px}}.source-line span{{font-weight:650}}.page-heading{{font-size:1.1rem;margin-bottom:4px}}.page-summary{{margin:0 0 4px;color:#45524a;font-size:.88rem}}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{{outline:2px solid #254c38;outline-offset:3px}}@media(max-width:490px){{.facets{{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}.facets>div:first-of-type{{grid-column:auto}}.facets button{{grid-column:1/-1;justify-self:start}}}}
 </style></head><body><main><header><p class="eyebrow">Private feed mode</p><h1>DeepSearchJobs</h1>
-<p>Remote roles explicitly open to India in the <a href="https://himalayas.app/jobs">Himalayas</a> feed. Worldwide and unlabelled roles are hidden. Confirm location and time-zone requirements with the employer before applying.</p>{logout}</header>
+<p>Remote roles explicitly open to India in the <a href="https://himalayas.app/jobs">Himalayas</a> feed. Worldwide and unlabelled roles are hidden. Feed details are not employer confirmation; check the employer’s page before applying.</p>{logout}</header>
 <form action="/jobs" method="get">
-<div><label for="q">Search roles</label><input id="q" name="q" value="{escape(q,quote=True)}" maxlength="80" placeholder="AI Engineer"></div>
+<div><label for="q">Search all feed pages</label><input id="q" name="q" value="{escape(q,quote=True)}" maxlength="80" placeholder="AI Engineer"></div>
 <div><label for="experience">Experience level</label><select id="experience" name="experience" aria-describedby="experience-note"><option value="">Any level</option>{options}</select></div><button>Search</button></form>
 <p class="filter-note" id="experience-note">Uses levels listed by Himalayas, not a minimum number of years. Choose Any level to include unlabelled jobs.</p>
-{matcher}{body}</main></body></html>'''
+{matcher}{facets}{body}</main></body></html>'''
 
 
+
+def option(value, label, selected=""):
+    return (f'<option value="{escape(value, quote=True)}"'
+            f'{" selected" if value == selected else ""}>{escape(label)}</option>')
+
+def facet_options(jobs):
+    cities = {}
+    groups = set()
+    for job in jobs:
+        if city := city_label(job):
+            cities.setdefault(city.casefold(), city)
+        groups.add(role_group(job.get("title")))
+    return cities, groups
+
+def facet_form(q, experience, page, role, city, cities, groups):
+    role_options = option("", "All roles") + "".join(
+        option(key, label, role) for key, (label, _) in ROLE_GROUPS.items()
+        if key in groups or key == role
+    )
+    city_options = option("", "All locations") + "".join(
+        option(key, cities[key], city) for key in sorted(cities)
+    )
+    if city and city not in cities and city != UNKNOWN_CITY:
+        city_options += option(city, f"{city} (not listed here)", city)
+    city_options += option(UNKNOWN_CITY, "City not specified", city)
+    context = {"q": q, "experience": experience, "page": str(page)}
+    hidden = "".join(
+        f'<input type="hidden" name="{key}" value="{escape(value, quote=True)}">'
+        for key, value in context.items()
+    )
+    clear = (f'<a href="/jobs?{escape(urlencode(context), quote=True)}">Clear page filters</a>'
+             if role or city else "")
+    return (f'<section class="filter-section" aria-labelledby="filters-title">'
+            f'<h2 id="filters-title">Filter this page</h2>'
+            f'<p class="filter-note" id="facet-note">These filters narrow the current feed page. '
+            f'Role groups use job titles. A city appears only when the listing names one; '
+            f'jobs without a city can still be open to India.</p>'
+            f'<form class="facets" action="/jobs" method="get" aria-describedby="facet-note">{hidden}'
+            f'<div><label for="role">Role group</label><select id="role" name="role">{role_options}</select></div>'
+            f'<div><label for="city">Listed city</label><select id="city" name="city">{city_options}</select></div>'
+            f'<button>Filter page</button></form>{clear}</section>')
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "PrivateJobs"
@@ -187,27 +281,54 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(200, b"ok", "text/plain")
         if url.path not in {"/", "/jobs"}:
             return self.send_body(404, b"Not found", "text/plain")
-        args = parse_qs(url.query, max_num_fields=12) if url.query.count("&") < 12 else {}
-        q = " ".join(args.get("q", ["AI Engineer"])[0].split())[:80] or "AI Engineer"
+        # A blank keyword means all roles; initial entry keeps the existing default.
+        args = parse_qs(url.query, max_num_fields=12, keep_blank_values=True) if url.query.count("&") < 12 else {}
+        q = " ".join(args.get("q", ["AI Engineer"])[0].split())[:80]
         experience = args.get("experience", [""])[0]
         if experience not in EXPERIENCE:
             experience = ""
         raw_page = args.get("page", ["1"])[0]
         page = min(20, max(1, int(raw_page))) if re.fullmatch(r"[0-9]{1,3}", raw_page) else 1
+        role = args.get("role", [""])[0]
+        if role not in ROLE_GROUPS:
+            role = ""
+        requested_city = args.get("city", [""])[0]
+        city = (UNKNOWN_CITY if requested_city == UNKNOWN_CITY else
+                city_label({"city": requested_city}).casefold())
         try:
             data = search(q, page, experience)
         except (ValueError, OSError):
             msg = "Search is temporarily unavailable. Wait a moment and try again."
-            return self.send_body(503, shell(q, f'<p role="status">{msg}</p>', experience).encode())
-        results = "".join(row(j) for j in data["jobs"][:20])
+            facets = facet_form(q, experience, page, role, city, {}, set()) if role or city else ""
+            return self.send_body(503, shell(q, f'<p role="status">{msg}</p>', experience, facets).encode())
+        now = datetime.now(timezone.utc).timestamp()
+        jobs = [j for j in data["jobs"][:20] if visible_job(j, now)]
+        cities, groups = facet_options(jobs)
+        matching = [
+            j for j in jobs if (not role or role_group(j.get("title")) == role)
+            and (not city or (city_label(j).casefold() or UNKNOWN_CITY) == city)
+        ]
+        results = "".join(row(j, now) for j in matching)
+        facets = facet_form(q, experience, page, role, city, cities, groups) if jobs or role or city else ""
         total = data.get("totalCount")
         next_exists = type(total) is int and total > page * 20 and page < 20
         def link(n, label):
-            return '<a href="/jobs?' + escape(urlencode({"q":q,"page":n,**({"experience":experience} if experience else {})}), quote=True) + '">' + label + '</a>'
+            params = {"q": q, "page": n}
+            params.update({key: value for key, value in (
+                ("experience", experience), ("role", role), ("city", city)
+            ) if value})
+            return '<a href="/jobs?' + escape(urlencode(params), quote=True) + '">' + label + '</a>'
         nav = (link(page-1,"Previous page") if page>1 else "") + (link(page+1,"Next page") if next_exists else "")
         active = f" · {EXPERIENCE[experience][0]}" if experience else ""
-        body = f'<p>Page {page} · Results from Himalayas{active}</p>' + (results or "<p>No matching listings on this page. Try a different level or keyword.</p>") + f"<nav>{nav}</nav>"
-        return self.send_body(200, shell(q, body, experience).encode())
+        empty = ("No matching listings on this page. Clear page filters"
+                 + (" or check the next page." if next_exists else ".")
+                 if role or city else
+                 "No matching listings on this page. Try a different level or keyword.")
+        body = (f'<h2 class="page-heading">Listings</h2><p class="page-summary">Page {page} · Himalayas{active}'
+                f' · {len(matching)} shown here</p>') + (results or f"<p>{empty}</p>")
+        if nav:
+            body += f'<nav aria-label="Results pages">{nav}</nav>'
+        return self.send_body(200, shell(q, body, experience, facets).encode())
 
 if __name__ == "__main__":
     BoundedHTTPServer(("0.0.0.0", 8307), Handler).serve_forever()
