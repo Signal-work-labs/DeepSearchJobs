@@ -186,7 +186,7 @@ class TestPortal(unittest.TestCase):
         approve,_ = self.tokens(html)
         self.post("/match/approve",1,approve,loc.split("=")[1])
         self.workflow.tick()
-        self.assertIn(b'href="https://example.test" target="_blank" rel="noopener noreferrer">Apply for this job',self.req(loc,1)[2])
+        self.assertIn(b'href="https://example.test" target="_blank" rel="noopener noreferrer">Open employer application',self.req(loc,1)[2])
 
     def test_pdf_queues_for_the_chosen_listing(self):
         loc = self.submit(1, kind="pdf")
