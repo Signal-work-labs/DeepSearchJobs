@@ -13,6 +13,7 @@ from zipfile import ZipFile
 
 from pypdf import PdfReader
 from matcher_google import GoogleBoundary
+from matcher_career import CareerWorkspace
 from matcher_export import resume_pdf
 from matcher_listings import Listing
 from matcher_portal import Portal
@@ -88,7 +89,11 @@ class TestPortal(unittest.TestCase):
             return Listing("Backend developer", "Fixture Co.", "Python APIs", "https://example.test")
         self.workflow = MatcherWorkflow(queue, self.tenant.__getitem__, listing,
                                         clock=lambda:self.now, ttl=360)
-        self.portal = Portal(("127.0.0.1",0), self.boundary, self.workflow,b"t"*32)
+        # Resolve macOS's /var -> /private/var alias before private path validation.
+        self.career_dir = root.resolve() / "career"
+        self.career_dir.mkdir(mode=0o700)
+        bank = CareerWorkspace.open_private(self.career_dir / "career.sqlite")
+        self.portal = Portal(("127.0.0.1",0), self.boundary, self.workflow,b"t"*32,career=bank)
         thread = Thread(target=self.portal.serve_forever,daemon=True)
         thread.start()
         self.addCleanup(thread.join,3)
@@ -266,3 +271,45 @@ class TestPortal(unittest.TestCase):
         self.assertIn(b"Listing could not be verified", fit)
         self.assertNotIn(b"India eligibility confirmed", fit)
         self.assertNotIn(b"Save to my tracker", fit)
+
+
+    def test_career_survives_gateway_restart_and_delete_stays_account_scoped(self):
+        bank = self.portal.career
+        one = "https://accounts.google.com|one"
+        two = "https://accounts.google.com|two"
+        bank.edit(one, "fact", "Verified synthetic fact for first account")
+        bank.edit(two, "fact", "Verified synthetic fact for second account")
+        # Recreate both the gateway and database handle with the same private file.
+        self.portal.shutdown()
+        self.portal.server_close()
+        self.portal = Portal(("127.0.0.1",0), self.boundary, self.workflow,b"t"*32,
+                             career=CareerWorkspace.open_private(self.career_dir / "career.sqlite"))
+        thread = Thread(target=self.portal.serve_forever,daemon=True)
+        thread.start()
+        self.addCleanup(thread.join,3)
+        self.addCleanup(self.portal.server_close)
+        self.addCleanup(self.portal.shutdown)
+        self.assertIn(b"first account", self.req("/match/career/export", 1)[2])
+        self.assertNotIn(b"second account", self.req("/match/career/export", 1)[2])
+        _, _, html = self.req("/match/career", 1)
+        token = self.tokens(html)[0]
+        data = urlencode({"csrf":token.decode(),"action":"clear","value":"CLEAR"})
+        self.assertEqual(self.req("/match/career/save", 1, method="POST", data=data,
+                                 mime="application/x-www-form-urlencoded")[0], 303)
+        self.assertEqual(json.loads(self.req("/match/career/export", 1)[2]), [])
+        self.assertIn(b"second account", self.req("/match/career/export", 2)[2])
+
+    def test_missing_career_storage_does_not_block_matcher(self):
+        self.portal.career = None
+        self.assertEqual(self.req("/match/career", 1)[0],503)
+        self.assertEqual(self.req("/match", 1)[0],200)
+
+    def test_career_storage_rejects_unowned_modes_and_symlinks(self):
+        wrong = self.career_dir / "open"
+        wrong.mkdir(mode=0o755)
+        with self.assertRaises(ValueError):
+            CareerWorkspace.open_private(wrong / "career.sqlite")
+        aliased = self.career_dir / "alias.sqlite"
+        aliased.symlink_to(self.career_dir / "career.sqlite")
+        with self.assertRaises(OSError):
+            CareerWorkspace.open_private(aliased)

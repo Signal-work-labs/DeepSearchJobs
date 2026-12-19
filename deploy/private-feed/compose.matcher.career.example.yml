@@ -1,0 +1,12 @@
+# Add to the existing private matcher gateway release only after provisioning the directory.
+services:
+  matcher-gateway:
+    environment:
+      MATCHER_CAREER_DB: /career-data/career.sqlite
+    volumes:
+      - type: bind
+        source: ${MATCHER_CAREER_DIR:?Set the owned private career data directory}
+        target: /career-data
+        read_only: false
+        bind:
+          create_host_path: false

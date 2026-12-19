@@ -1,6 +1,9 @@
 """Private, local career planning based on published text and user-entered facts."""
 from contextlib import closing
+import os
+from pathlib import Path
 import re
+import stat
 from secrets import token_hex
 import sqlite3
 
@@ -12,8 +15,29 @@ class CareerWorkspace:
     def __init__(self, path):
         self.path = path
 
+    @classmethod
+    def open_private(cls, filename):
+        path = Path(filename)
+        if not path.is_absolute() or path.name in {"", ".", ".."}:
+            raise ValueError("Career database needs an absolute private path.")
+        parent = path.parent
+        info = parent.lstat()
+        if (parent.resolve() != parent or not stat.S_ISDIR(info.st_mode)
+                or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid()):
+            raise ValueError("Career database directory must be owned by the gateway with mode 0700.")
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_uid != os.geteuid() or info.st_nlink != 1):
+                raise ValueError("Career database must be a private regular file.")
+        finally:
+            os.close(fd)
+        return cls(path)
+
     def edit(self, account, action, value, status=""):
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("PRAGMA secure_delete = ON")
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS private_career (
                 account TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,

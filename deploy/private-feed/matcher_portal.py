@@ -10,7 +10,7 @@ import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from matcher_adapter import csrf_token, verify_csrf
-from matcher_career import CareerWorkspace, STATUSES, role_fit, salary_evidence
+from matcher_career import STATUSES, role_fit, salary_evidence
 from matcher_pdf_sections import source_pdf_sections
 from matcher_pdf_layout import arranged_pdf_layout
 from matcher_listings import ORIGIN, PATH
@@ -36,11 +36,11 @@ class Portal(BoundedHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
-    def __init__(self, address, boundary, workflow, secret, *, allow_uploads=True):
+    def __init__(self, address, boundary, workflow, secret, *, allow_uploads=True, career=None):
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError("Missing portal session secret")
         self.boundary, self.workflow, self.secret = boundary, workflow, secret
-        self.allow_uploads = allow_uploads
+        self.allow_uploads, self.career = allow_uploads, career
         super().__init__(address, Handler)
 
 
@@ -233,7 +233,11 @@ class Handler(BaseHTTPRequestHandler):
             "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) + original_link + erase)
 
     def career(self, route, query, flow):
-        bank = CareerWorkspace(flow.queue.path)
+        bank = self.server.career
+        if bank is None:
+            return self.page("Career workspace not available yet",
+                             '<p>Private storage is not configured. You can still <a href="/jobs">browse jobs</a> '
+                             'and tailor your résumé.</p>', 503)
         account = self.identity.key
         if route == "/match/career/save":
             if self.command != "POST" or query:
