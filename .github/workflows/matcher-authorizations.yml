@@ -1,0 +1,22 @@
+name: Matcher authorization regressions
+on:
+  pull_request:
+    branches: [feature/tailor-selected-job, main]
+permissions:
+  contents: read
+jobs:
+  synthetic-authorizations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: deploy/private-feed
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/matcher-test"
+          "$RUNNER_TEMP/matcher-test/bin/python" -m pip install --only-binary=:all: --require-hashes -r matcher-gateway-requirements.txt
+          "$RUNNER_TEMP/matcher-test/bin/python" -m pip install --only-binary=:all: --no-deps pypdf==7.4.1
+          "$RUNNER_TEMP/matcher-test/bin/python" -m unittest -q test_matcher_portal test_matcher_google test_matcher_google_signature
