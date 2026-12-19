@@ -5,6 +5,7 @@ import os
 
 from matcher_adapter import ResumeMatcher
 from matcher_certs import GoogleCertificates
+from matcher_career import CareerWorkspace
 from matcher_google import GoogleBoundary, google_token_verifier
 from matcher_listings import load_listing
 from matcher_portal import Portal
@@ -34,7 +35,15 @@ def from_private_config(config_path="/run/matcher/config.json", state_path="/sta
     workspace = MatcherWorkflow(MatchQueue(state/"queue.sqlite"), ResumeMatcher, load_listing)
     if allow_uploads:
         workspace.start()
-    return Portal(("0.0.0.0", 8308), boundary, workspace, forms, allow_uploads=allow_uploads)
+    configured_career = os.environ.get("MATCHER_CAREER_DB")
+    career = None
+    if configured_career:
+        career_path = Path(configured_career)
+        if career_path.resolve().is_relative_to(state.resolve()):
+            raise ValueError("Career database must not use the temporary Matcher state directory.")
+        career = CareerWorkspace.open_private(career_path)
+    return Portal(("0.0.0.0", 8308), boundary, workspace, forms, allow_uploads=allow_uploads,
+                  career=career)
 
 
 if __name__ == "__main__":

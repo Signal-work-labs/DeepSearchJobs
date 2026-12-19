@@ -173,10 +173,34 @@ for manual review, not an evidence certification. Remote-first, employer type,
 and working conditions are for manual confirmation; do not infer them.
 
 **Career workspace** stores the private tracker, salary target and
-user-confirmed accomplishments in the existing private gateway SQLite state
+user-confirmed accomplishments in a dedicated private gateway SQLite
 volume, partitioned by verified Google subject. Career notes persist until
 deleted (unlike transient résumé drafts). Export or delete them from the
 workspace; an operator should align backup retention with this disclosure
 before rollout. Interview prompts ask about saved facts without inventing
 answers. Nothing is sent to a model, employer or external tracker. Existing
 PDF and résumé flows are unchanged.
+
+### Persistent career data on the gateway
+Do not convert the gateway's temporary `/state` mount into a volume. It holds
+short-lived queue/identity state, while worker files and résumé originals have
+their existing independent retention. Create an empty dedicated host directory
+owned by gateway UID/GID 65532, mode 0700 (confirm the actual mapped IDs if a
+user namespace remaps them). For example, an authorized host operator can use:
+
+```sh
+sudo install -d -m 0700 -o 65532 -g 65532 /srv/jobs-career
+export MATCHER_CAREER_DIR=/srv/jobs-career
+```
+
+Use `compose.matcher.career.example.yml` as the last overlay when validating or
+recreating the gateway, preserving the existing gateway project name, ports,
+network aliases and other mounts. It binds only that directory and explicitly
+sets `MATCHER_CAREER_DB=/career-data/career.sqlite`. Keep it outside the
+temporary state mount. By default the career routes are unavailable rather than
+silently storing notes on tmpfs; normal Jobs and résumé tailoring still work.
+The app rejects an unsafe directory or database file instead of opening it.
+Only the gateway can read the database, with no published port or new access
+for workers. Before running backups, explicitly decide the retention window;
+the app's clear action removes that user's rows from the active database,
+not from previously created filesystem backups.
