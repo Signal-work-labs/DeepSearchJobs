@@ -214,6 +214,23 @@ class TestPortal(unittest.TestCase):
         self.assertEqual(self.post("/match/erase",1,erase,loc.split("=")[1])[0],200)
         self.assertEqual(self.req(original,1)[0],404)
 
+    def test_removed_account_loses_access_without_affecting_teammate(self):
+        one, two = self.submit(1), self.submit(2)
+        self.workflow.tick()
+        self.workflow.tick()
+        self.assertEqual(self.req(one, 1)[0], 200)
+        self.assertEqual(self.req(two, 2)[0], 200)
+        del self.boundary.allowed["one@example.test"]
+        for route in ("/match", one, one.replace("/draft", "/pdf"), one.replace("/draft", "/original")):
+            with self.subTest(route=route):
+                self.assertEqual(self.req(route, 1)[0], 403)
+        self.assertEqual(self.req(two, 2)[0], 200)
+
+    def test_expired_google_identity_cannot_open_portal(self):
+        self.assertEqual(self.req("/match", 1)[0], 200)
+        self.now = 2801  # Past the synthetic Google token expiry.
+        self.assertEqual(self.req("/match", 1)[0], 403)
+
     def test_career_preparation_and_private_data_controls(self):
         def save(user, action, value, **extra):
             status, _, page = self.req("/match/career", user)
