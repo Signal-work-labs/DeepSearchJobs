@@ -45,7 +45,7 @@ section[aria-label] h2:first-child{margin-top:0}.label{font-size:.86rem;font-wei
 details{margin-top:.65rem}summary{cursor:pointer;font-weight:650;min-height:44px;display:list-item;padding:.55rem 0}
 .actions>a:not(.button){display:inline-flex;align-items:center;min-height:44px}.fit-meta{margin:.65rem 0;display:grid;gap:.45rem}
 .fit-meta div{border-bottom:1px solid var(--line);padding:.38rem 0}.fit-meta dt{font-weight:650}.fit-meta dd{margin:0}
-.requirements{padding-left:1.25rem}.requirements li{margin:.55rem 0}.requirements li p{margin:.3rem 0 0;color:var(--quiet)}
+.fit-decision h2{margin:0 0 .35rem}.fit-decision p{margin:.25rem 0 .5rem}.requirements{padding-left:1.25rem}.requirements li{margin:.55rem 0}.requirements li p{margin:.3rem 0 0;color:var(--quiet)}
 .empty{border:1px dashed #8e9a8d;border-radius:.6rem;padding:1rem;margin:.6rem 0}.anchor{scroll-margin-top:1.1rem}
 .skip{position:absolute;left:-9999px}.skip:focus{left:1rem;top:.5rem;z-index:2;background:var(--paper);padding:.45rem}
 @media(min-width:48rem){main{padding:1.5rem 2rem 4rem}.workspace-grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:1.5rem}.fit-meta{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -294,7 +294,8 @@ class Handler(BaseHTTPRequestHandler):
                                  'Do not assume it is still open.</p><p><a href="/jobs">Back to India jobs</a></p>', 400)
             day = lambda x: datetime.fromtimestamp(x, timezone.utc).strftime("%d %b %Y") if x else "Not listed"
             excerpts = []
-            for requirement, matches in role_fit(listing, items):
+            fit_rows = role_fit(listing, items)
+            for requirement, matches in fit_rows:
                 related = ("Saved facts to check: " + " / ".join(matches)) if matches else "No matching saved fact. Verify before treating this as a gap."
                 excerpts.append(f"<li><q>{escape(requirement)}</q><p>{escape(related)}</p></li>")
             details = (
@@ -312,10 +313,15 @@ class Handler(BaseHTTPRequestHandler):
                 "Decide against employer requirements and your confirmed experience.</p>"
                 + ("<ul class='requirements'>" + "".join(excerpts) + "</ul>" if excerpts else "<p>No clear requirement excerpt was identified. Read the original listing.</p>")
             )
-            return self.page("Should I apply? · " + listing.title, details
-                    + '<div class="actions">'
+            has_fact_evidence = any(matches for _, matches in fit_rows)
+            decision = ("Some requirements overlap with your saved facts. Check the remaining requirements and confirm pay before applying."
+                        if has_fact_evidence else
+                        "The listing is open to India, but your fit is not yet established. Check the requirements and confirm pay before applying.")
+            decision_card = ('<section class="fit-decision" aria-label="Fit decision"><h2>Worth reviewing</h2>'
+                    + f'<p>{escape(decision)}</p><div class="actions">'
                     + self.form("/match/career/save", "Save to my tracker", fields={"action":"track", "value":ref})
-                    + f'<a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a></div>')
+                    + f'<a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a></div></section>')
+            return self.page("Should I apply? · " + listing.title, decision_card + details)
         if query:
             raise LookupError("Not found.")
         facts, tracker = [], []
