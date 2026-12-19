@@ -22,13 +22,34 @@ POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save"}
 DRAFT = re.compile(r"[0-9a-f]{32}\Z")
 MULTIPART = re.compile(r'multipart/form-data;\s*boundary=("?[A-Za-z0-9._-]{1,70}"?)\Z', re.IGNORECASE)
 
-STYLE = b"""*{box-sizing:border-box}body{margin:0;background:#f5f4ed;color:#202923;font:17px system-ui,sans-serif}
-main{max-width:760px;margin:auto;padding:24px 20px 64px}nav{margin-bottom:40px;font-size:15px}a{color:#294934;text-underline-offset:4px}
-h1{font:clamp(36px,7vw,56px) Georgia,serif;line-height:1.06;margin:0 0 20px}p,li{line-height:1.6}
-label{font-weight:700;display:block;margin:24px 0 8px}button,.button{display:inline-block;margin:14px 12px 4px 0;padding:12px 17px;
-border:1px solid #35543e;border-radius:5px;background:#35543e;color:white;font:inherit;text-decoration:none}form{margin-bottom:12px}
-small{color:#4c5b50}section{padding:20px;background:#fffdf8;border:1px solid #dddcd2;border-radius:7px;margin:18px 0}
-.subtle{background:transparent;color:#35543e}.titleline{margin-bottom:5px}input,textarea,select{max-width:100%;font:inherit}textarea{width:100%;padding:.55rem}h1,h2,h3,p,li{overflow-wrap:anywhere}"""
+STYLE = b"""*{box-sizing:border-box}
+:root{color-scheme:light;--page:#f5f4ed;--ink:#202923;--quiet:#45544a;--line:#d4d7cb;--paper:#fffdf8;--accent:#294934;--shade:#eaf0e6}
+body{margin:0;background:var(--page);color:var(--ink);font:1rem/1.55 system-ui,sans-serif}
+main{max-width:50rem;margin:auto;padding:1.25rem 1.1rem 3rem}.workspace{max-width:68rem}
+nav{display:flex;gap:1rem;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:1.5rem;padding-bottom:.5rem}
+nav a,.jump a{display:inline-flex;align-items:center;min-height:44px}a{color:var(--accent);text-underline-offset:.2em;text-decoration-thickness:1px}
+h1,h2,h3,p,li,dd{overflow-wrap:anywhere}h1,h2,h3{line-height:1.2;margin:0;font-weight:700}
+h1{font-size:2.15rem;letter-spacing:-.03em;margin-bottom:.65rem}h2{font-size:1.3rem;margin:1.2rem 0 .5rem}h3{font-size:1.05rem;margin-bottom:.35rem}
+p{margin:.45rem 0 .8rem;max-width:70ch}small,.muted{color:var(--quiet)}.muted{font-size:.9rem}
+section{padding:1rem;background:var(--paper);border:1px solid var(--line);border-radius:.7rem;margin:.65rem 0}
+label{font-weight:650;display:block;margin:.55rem 0 .25rem}button,.button{display:inline-flex;align-items:center;min-height:44px;margin:.35rem 0;padding:.45rem .9rem;
+border:1px solid var(--accent);border-radius:.4rem;background:var(--accent);color:white;font:inherit;font-weight:650;text-decoration:none;cursor:pointer}
+button:hover,.button:hover{background:#1b3525}form{margin:0}input,textarea,select{max-width:100%;min-height:44px;font:inherit;border:1px solid #819287;border-radius:.4rem;padding:.45rem;color:var(--ink);background:#fff}
+input[type=file]{width:100%}textarea{width:100%;resize:vertical}::placeholder{color:var(--quiet)}:focus-visible{outline:3px solid #376849;outline-offset:3px}
+.subtle{background:transparent;color:var(--accent);border-color:#809387}.subtle:hover{background:var(--shade)}
+.titleline{margin-bottom:5px}.jump,.actions{display:flex;flex-wrap:wrap;gap:.4rem 1rem;align-items:center}.jump{margin:.8rem 0 1.15rem}
+.workspace-grid{display:grid;gap:1rem}.workspace-grid>div{min-width:0}.panel-head{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:.4rem}
+section[aria-label] h2:first-child{margin-top:0}.label{font-size:.86rem;font-weight:700;color:var(--quiet);margin-right:.35rem}
+.next{background:var(--shade);padding:.6rem .65rem;border-radius:.4rem;margin:.55rem 0}
+.stage form{display:flex;flex-wrap:wrap;gap:.45rem .65rem;align-items:flex-end}.stage label{margin:0}.stage button{margin:0}.stage select{display:block;margin-top:.15rem}
+details{margin-top:.65rem}summary{cursor:pointer;font-weight:650;min-height:44px;display:list-item;padding:.55rem 0}
+.actions>a:not(.button){display:inline-flex;align-items:center;min-height:44px}.fit-meta{margin:.65rem 0;display:grid;gap:.45rem}
+.fit-meta div{border-bottom:1px solid var(--line);padding:.38rem 0}.fit-meta dt{font-weight:650}.fit-meta dd{margin:0}
+.fit-decision h2{margin:0 0 .35rem}.fit-decision p{margin:.25rem 0 .5rem}.requirements{padding-left:1.25rem}.requirements li{margin:.55rem 0}.requirements li p{margin:.3rem 0 0;color:var(--quiet)}
+.empty{border:1px dashed #8e9a8d;border-radius:.6rem;padding:1rem;margin:.6rem 0}.anchor{scroll-margin-top:1.1rem}
+.skip{position:absolute;left:-9999px}.skip:focus{left:1rem;top:.5rem;z-index:2;background:var(--paper);padding:.45rem}
+@media(min-width:48rem){main{padding:1.5rem 2rem 4rem}.workspace-grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:1.5rem}.fit-meta{grid-template-columns:repeat(2,minmax(0,1fr))}}
+"""
 LIMITED = "Upload a PDF with selectable text (up to 5 pages) or a Word .docx, up to 2 MB. The draft stays in this workspace temporarily. No application is sent."
 
 
@@ -69,12 +90,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def page(self, title, body, status=200):
+    def page(self, title, body, status=200, *, workspace=False):
         name = escape(title)
         return self.respond(status, '<!doctype html><html lang="en"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{name} · Signalwork Jobs</title><link rel="stylesheet" href="/match/style.css">'
-            f'<main><nav><a href="/jobs">← India jobs</a> · <a href="/match/career">Career workspace</a></nav><h1>{name}</h1>{body}</main></html>')
+            '<a class="skip" href="#content">Skip to content</a>'
+            f'<main class="{"workspace" if workspace else ""}"><nav aria-label="Jobs navigation"><a href="/jobs">India jobs</a>'
+            f'<a href="/match/career">Career workspace</a></nav><h1 id="content" tabindex="-1">{name}</h1>{body}</main></html>')
 
     def form(self, route, label, *, fields=None, inner="", multipart=False, subtle=False):
         token = csrf_token(self.server.secret, self.identity.key, route, self.identity.session)
@@ -271,26 +294,34 @@ class Handler(BaseHTTPRequestHandler):
                                  'Do not assume it is still open.</p><p><a href="/jobs">Back to India jobs</a></p>', 400)
             day = lambda x: datetime.fromtimestamp(x, timezone.utc).strftime("%d %b %Y") if x else "Not listed"
             excerpts = []
-            for requirement, matches in role_fit(listing, items):
+            fit_rows = role_fit(listing, items)
+            for requirement, matches in fit_rows:
                 related = ("Saved facts to check: " + " / ".join(matches)) if matches else "No matching saved fact. Verify before treating this as a gap."
                 excerpts.append(f"<li><q>{escape(requirement)}</q><p>{escape(related)}</p></li>")
             details = (
-                f"<p>{escape(listing.company)} · India eligibility confirmed in the Himalayas listing. "
+                f"<p><strong>{escape(listing.company)}</strong> · India eligibility confirmed in the Himalayas listing. "
                 "Confirm payroll and time-zone requirements with the employer.</p>"
-                f"<p>Work type: {escape(listing.work_type or 'Not listed')}. "
-                f"Salary: {escape(salary_evidence(listing, items))} "
-                "Confirm pay period, base pay and total compensation with the employer.</p>"
-                f"<p>Posted {day(listing.published)} · Listed expiry {day(listing.expires)} · Checked {day(listing.checked_at)}</p>"
-                f'<p><a href="{escape(ORIGIN + ref, quote=True)}">Himalayas listing</a> · '
-                f'<a href="{escape(listing.apply_url, quote=True)}" rel="noopener noreferrer">Application source</a>. '
-                "The application link is supplied by Himalayas; employer-site freshness is not independently verified.</p>"
-                "<h2>Requirements and evidence to check</h2><p>No score is assigned. "
+                "<dl class='fit-meta'>"
+                f"<div><dt>Work type</dt><dd>{escape(listing.work_type or 'Not listed')}</dd></div>"
+                f"<div><dt>Salary</dt><dd>{escape(salary_evidence(listing, items))}</dd></div>"
+                f"<div><dt>Source dates</dt><dd>Posted {day(listing.published)} · Expires {day(listing.expires)}</dd></div>"
+                f"<div><dt>Listing checked</dt><dd>{day(listing.checked_at)}</dd></div></dl>"
+                f'<p><a href="{escape(ORIGIN + ref, quote=True)}">Himalayas listing</a>. '
+                "Himalayas supplies the employer application link; employer-site freshness is not independently verified.</p>"
+                "<h2>Requirements and evidence to check</h2><p class='muted'>No score is assigned. "
                 "Decide against employer requirements and your confirmed experience.</p>"
-                + ("<ul>" + "".join(excerpts) + "</ul>" if excerpts else "<p>No clear requirement excerpt was identified. Read the original listing.</p>")
+                + ("<ul class='requirements'>" + "".join(excerpts) + "</ul>" if excerpts else "<p>No clear requirement excerpt was identified. Read the original listing.</p>")
             )
-            return self.page("Should I apply? · " + listing.title, details
+            has_fact_evidence = any(matches for _, matches in fit_rows)
+            decision = ("Some requirements overlap with your saved facts. Check the remaining requirements and confirm pay before applying."
+                        if has_fact_evidence else
+                        "The listing is open to India, but your fit is not yet established. Check the requirements and confirm pay before applying.")
+            decision_card = ('<section class="fit-decision" aria-label="Fit decision"><h2>Before you apply</h2>'
+                    + f'<p>{escape(decision)}</p><div class="actions">'
                     + self.form("/match/career/save", "Save to my tracker", fields={"action":"track", "value":ref})
-                    + f'<p><a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a></p>')
+                    + f'<a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a> '
+                    + f'<a href="{escape(listing.apply_url, quote=True)}" rel="noopener noreferrer">Employer source</a></div></section>')
+            return self.page("Should I apply? · " + listing.title, decision_card + details)
         if query:
             raise LookupError("Not found.")
         facts, tracker = [], []
@@ -301,13 +332,14 @@ class Handler(BaseHTTPRequestHandler):
             if kind == "fact":
                 edit = self.form("/match/career/save", "Save edit", fields={"action":"edit", "id":ident},
                                  inner=f'<label>Edit fact <textarea name="value" rows="3" maxlength="500" required>{escape(value)}</textarea></label>')
-                facts.append(f"<section><p>{escape(value)}</p><p>Interview practice: Explain your role, what you did, "
-                             f"and how you know the outcome. Use only what you can demonstrate.</p>{edit}{remove}</section>")
+                facts.append(f'<section><p><strong>{escape(value)}</strong></p><p class="next"><strong>Interview practice:</strong> '
+                             f'Explain your role, what you did, and how you know the outcome. '
+                             f'Use only what you can demonstrate.</p><details><summary>Edit or delete fact</summary>{edit}{remove}</details></section>')
             else:
                 title, _, ref = value.rpartition(" · ")
                 links = escape(urlencode({"listing":ref}), quote=True)
-                review = (f'<a href="/match/fit?{links}">Recheck listing</a> · '
-                          f'<a href="/match?{links}">Tailor résumé for this job</a>') if PATH.fullmatch(ref) else ""
+                review = (f'<a class="button" href="/match?{links}">Tailor résumé for this job</a> '
+                          f'<a href="/match/fit?{links}">Recheck listing</a>') if PATH.fullmatch(ref) else ""
                 steps = {"Considering":"Confirm eligibility and compensation.", "Preparing":"Pick your strongest relevant evidence.",
                          "Applied":"Note the date privately and decide when to follow up.", "Interviewing":"Practice a result you can substantiate.",
                          "Closed":"Review what you learned for the next role."}
@@ -315,8 +347,10 @@ class Handler(BaseHTTPRequestHandler):
                                   + (" selected" if stage == status else "") + f">{stage}</option>" for stage in sorted(STATUSES))
                 update = self.form("/match/career/save", "Update stage", fields={"action":"update"},
                                    inner=f'<label>Stage <select name="value">{choices}</select></label>')
-                tracker.append(f"<section><h3>{escape(title or value)}</h3><p>{escape(steps.get(status,''))}</p>"
-                               f"<p>{review}</p>{update}{remove}</section>")
+                tracker.append(f'<section><div class="panel-head"><h3>{escape(title or value)}</h3>'
+                               f'<span class="muted">{escape(status)}</span></div>'
+                               f'<p class="next"><span class="label">Next step</span> {escape(steps.get(status,""))}</p>'
+                               f'<div class="actions">{review}</div><div class="stage">{update}</div><details><summary>Remove application</summary>{remove}</details></section>')
         form = self.form("/match/career/save", "Save fact", fields={"action":"fact"},
                          inner='<label for="fact">An accomplishment you can confirm</label><textarea id="fact" name="value" rows="4" maxlength="500" required></textarea>')
         target = next((value for _, kind, value, _ in items if kind == "salary"), "")
@@ -324,11 +358,20 @@ class Handler(BaseHTTPRequestHandler):
                            inner=f'<label>Annual INR target (LPA) <input name="value" value="{escape(target, quote=True)}" placeholder="20-30" maxlength="9" required></label>')
         clear_form = self.form("/match/career/save", "Delete all career data", fields={"action":"clear"},
                            inner='<label>Type CLEAR to confirm <input name="value" required maxlength="5"></label>', subtle=True)
-        return self.page("Career workspace", "<p>Private to this Google account, stored here until you delete it. "
-                         "Do not enter customer names, secrets, or private employer information.</p>" + '<h2 id="preferences">Salary preference</h2>' + salary_form +
-                         '<h2 id="accomplishments">Accomplishment bank</h2>' + form + "".join(facts)
-                         + '<h2 id="tracker">My application tracker</h2>' + ("".join(tracker) or "<p>Save a role from its fit check. Nothing is sent to employers.</p>")
-                         + '<h2>My data</h2><p><a href="/match/career/export">Export career data</a></p>' + clear_form)
+        return self.page("Career workspace",
+                         '<p class="muted">Private to this Google account until you delete it. '
+                         'Leave out customer names, secrets and private employer information.</p>'
+                         '<div class="jump"><a href="#tracker">Applications</a><a href="#accomplishments">Interview prep</a>'
+                         '<a href="#preferences">Preferences and data</a></div><div class="workspace-grid">'
+                         '<div><h2 id="tracker" class="anchor">My application tracker</h2>'
+                         + ("".join(tracker) or '<div class="empty"><p>Save a role from its fit check to see your next step here.</p>'
+                            '<a href="/jobs">Browse India jobs</a></div>')
+                         + '</div><div><h2 id="accomplishments" class="anchor">Accomplishments and interview prep</h2>'
+                         '<p class="muted">Save a specific example you can back up. Each one becomes an interview prompt.</p>'
+                         + form + "".join(facts) + '</div></div>'
+                         '<details id="preferences" class="anchor" open><summary>Salary preference and private data</summary>'
+                         + salary_form + '<p><a href="/match/career/export">Export career data</a></p>' + clear_form
+                         + '</details>', workspace=True)
 
     def handle_portal(self):
         try:
