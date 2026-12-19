@@ -306,9 +306,8 @@ class Handler(BaseHTTPRequestHandler):
                 f"<div><dt>Salary</dt><dd>{escape(salary_evidence(listing, items))}</dd></div>"
                 f"<div><dt>Source dates</dt><dd>Posted {day(listing.published)} · Expires {day(listing.expires)}</dd></div>"
                 f"<div><dt>Listing checked</dt><dd>{day(listing.checked_at)}</dd></div></dl>"
-                f'<p><a href="{escape(ORIGIN + ref, quote=True)}">Himalayas listing</a> · '
-                f'<a href="{escape(listing.apply_url, quote=True)}" rel="noopener noreferrer">Application source</a>. '
-                "The application link is supplied by Himalayas; employer-site freshness is not independently verified.</p>"
+                f'<p><a href="{escape(ORIGIN + ref, quote=True)}">Himalayas listing</a>. '
+                "Himalayas supplies the employer application link; employer-site freshness is not independently verified.</p>"
                 "<h2>Requirements and evidence to check</h2><p class='muted'>No score is assigned. "
                 "Decide against employer requirements and your confirmed experience.</p>"
                 + ("<ul class='requirements'>" + "".join(excerpts) + "</ul>" if excerpts else "<p>No clear requirement excerpt was identified. Read the original listing.</p>")
@@ -317,10 +316,11 @@ class Handler(BaseHTTPRequestHandler):
             decision = ("Some requirements overlap with your saved facts. Check the remaining requirements and confirm pay before applying."
                         if has_fact_evidence else
                         "The listing is open to India, but your fit is not yet established. Check the requirements and confirm pay before applying.")
-            decision_card = ('<section class="fit-decision" aria-label="Fit decision"><h2>Worth reviewing</h2>'
+            decision_card = ('<section class="fit-decision" aria-label="Fit decision"><h2>Before you apply</h2>'
                     + f'<p>{escape(decision)}</p><div class="actions">'
                     + self.form("/match/career/save", "Save to my tracker", fields={"action":"track", "value":ref})
-                    + f'<a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a></div></section>')
+                    + f'<a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a> '
+                    + f'<a href="{escape(listing.apply_url, quote=True)}" rel="noopener noreferrer">Employer source</a></div></section>')
             return self.page("Should I apply? · " + listing.title, decision_card + details)
         if query:
             raise LookupError("Not found.")
