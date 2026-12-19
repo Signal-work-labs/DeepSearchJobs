@@ -213,3 +213,45 @@ class TestPortal(unittest.TestCase):
         _,erase=self.tokens(html)
         self.assertEqual(self.post("/match/erase",1,erase,loc.split("=")[1])[0],200)
         self.assertEqual(self.req(original,1)[0],404)
+
+    def test_career_preparation_and_private_data_controls(self):
+        def save(user, action, value, **extra):
+            status, _, page = self.req("/match/career", user)
+            self.assertEqual(status, 200)
+            tokens = re.findall(b'action="/match/career/save"[^>]*><input type="hidden" name="csrf" value="([^"]+)"', page)
+            self.assertTrue(tokens)
+            data = urlencode({"action":action,"value":value,"csrf":tokens[0].decode(),**extra})
+            return self.req("/match/career/save", user, method="POST", data=data, mime="application/x-www-form-urlencoded")
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs experience required. Annual compensation 25–30 LPA.", "https://example.test",
+            "Full time", "", 1000, 2600, 1100)
+        self.assertEqual(self.req("/match/career")[0], 403)
+        self.assertEqual(save(1, "fact", "Designed Python APIs for reporting")[0], 303)
+        self.assertEqual(save(1, "salary", "20-30")[0], 303)
+        status, _, fit = self.req("/match/fit?" + urlencode({"listing":REF}), 1)
+        self.assertEqual(status, 200)
+        self.assertIn(b"Saved facts to check: Designed Python APIs", fit)
+        self.assertIn(b"Overlaps your", fit)
+        self.assertIn(b"India eligibility confirmed", fit)
+        self.assertNotIn(b"Designed Python APIs", self.req("/match/fit?" + urlencode({"listing":REF}), 2)[2])
+        self.assertEqual(save(1, "track", REF)[0], 303)
+        raw = self.req("/match/career/export", 1)[2]
+        self.assertIn(b"Backend developer", raw)
+        self.assertEqual(json.loads(self.req("/match/career/export", 2)[2]), [])
+        _, _, home = self.req("/match/career", 1)
+        ident, = re.findall(b'name="id" value="([a-f0-9]{32})"', home)
+        self.assertEqual(save(2, "edit", "Unrelated fact", id=ident.decode())[0], 303)
+        self.assertIn(b"Designed Python APIs", self.req("/match/career/export", 1)[2])
+        self.assertEqual(save(1, "edit", "Maintained Python APIs for reporting", id=ident.decode())[0], 303)
+        self.assertIn(b"Maintained Python APIs", self.req("/match/career/export", 1)[2])
+        self.assertEqual(save(1, "clear", "CLEAR")[0], 303)
+        self.assertEqual(json.loads(self.req("/match/career/export", 1)[2]), [])
+
+    def test_career_salary_with_no_annual_basis_is_unknown(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs experience required. Compensation ₹25.", "https://example.test")
+        status, _, fit = self.req("/match/fit?" + urlencode({"listing":REF}), 1)
+        self.assertEqual(status, 200)
+        self.assertIn(b"Unknown for comparison", fit)
+        self.assertIn(b"No matching saved fact", fit)
+        self.assertNotIn(b"No fit", fit)

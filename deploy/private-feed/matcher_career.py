@@ -1,0 +1,99 @@
+"""Private, local career planning based on published text and user-entered facts."""
+from contextlib import closing
+import re
+from secrets import token_hex
+import sqlite3
+
+LIMIT = 30
+STATUSES = {"Considering", "Preparing", "Applied", "Interviewing", "Closed"}
+
+
+class CareerWorkspace:
+    def __init__(self, path):
+        self.path = path
+
+    def edit(self, account, action, value, status=""):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS private_career (
+                account TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT '', PRIMARY KEY(account,id))""")
+            if action == "remove":
+                db.execute("DELETE FROM private_career WHERE account=? AND id=?", (account, value))
+            elif action == "clear":
+                if value != "CLEAR":
+                    raise ValueError("Type CLEAR to delete your career data.")
+                db.execute("DELETE FROM private_career WHERE account=?", (account,))
+            elif action == "edit":
+                ident, _, fact = value.partition(":")
+                fact = " ".join(fact.split())
+                if not 5 <= len(fact) <= 500:
+                    raise ValueError("Enter between 5 and 500 characters.")
+                db.execute("UPDATE private_career SET value=? WHERE account=? AND kind='fact' AND id=?",
+                           (fact, account, ident))
+            elif action == "salary":
+                match = re.fullmatch(r"([1-9][0-9]{0,2})\s*[-–]\s*([1-9][0-9]{0,2})", value.strip())
+                if not match or int(match.group(1)) > int(match.group(2)):
+                    raise ValueError("Enter an annual INR range in lakhs, for example 20-30.")
+                db.execute("DELETE FROM private_career WHERE account=? AND kind='salary'", (account,))
+                db.execute("INSERT INTO private_career VALUES(?,?,?,?,?)",
+                           (account, token_hex(16), "salary", "-".join(match.groups()), ""))
+            elif action == "update":
+                ident, _, stage = value.partition(":")
+                if stage not in STATUSES:
+                    raise ValueError("Invalid stage")
+                db.execute("UPDATE private_career SET status=? WHERE account=? AND kind='track' AND id=?",
+                           (stage, account, ident))
+            elif action in {"fact", "track"}:
+                value = " ".join(value.split())
+                if not 5 <= len(value) <= 500:
+                    raise ValueError("Enter between 5 and 500 characters.")
+                if db.execute("SELECT count(*) FROM private_career WHERE account=? AND kind=?",
+                              (account, action)).fetchone()[0] >= LIMIT:
+                    raise ValueError("Delete an old item first.")
+                db.execute("INSERT INTO private_career VALUES(?,?,?,?,?)",
+                           (account, token_hex(16), action, value, status))
+            elif action != "list":
+                raise ValueError("Unknown career action")
+            return db.execute("SELECT id,kind,value,status FROM private_career WHERE account=? ORDER BY rowid DESC",
+                              (account,)).fetchall()
+
+
+def role_fit(listing, evidence):
+    """Show provider statements exactly; a missing text match is not proof of a gap."""
+    raw = listing.description
+    chunks = re.split(r"(?<=[.!?;])\s+|\n+", raw)
+    requirement = re.compile(r"\b(required|requirements?|must|minimum|proficiency|experience with|years of experience)\b", re.I)
+    excerpts = [x.strip()[:380] for x in chunks if 15 <= len(x) and requirement.search(x)][:6]
+    tokens = lambda value: set(re.findall(r"[\w+.#-]{3,}", value.casefold()))
+    facts = [(value, tokens(value)) for _, kind, value, _ in evidence if kind == "fact"]
+    shared = []
+    for excerpt in excerpts:
+        matched = []
+        for fact, fact_words in facts:
+            overlap = (tokens(excerpt) & fact_words) - {"and", "the", "for", "with", "you", "your", "experience", "required"}
+            if len(overlap) >= 2:
+                matched.append(fact)
+        shared.append((excerpt, matched[:2]))
+    return shared
+
+
+ANNUAL_RANGE = re.compile(r"(?<![\w.])(?:₹\s*|INR\s*)?([1-9][0-9]{0,2})(?:\s*LPA)?\s*[-–]\s*(?:₹\s*|INR\s*)?([1-9][0-9]{0,2})\s*LPA\b", re.I)
+
+
+def salary_evidence(listing, items):
+    """Compare only a clearly labelled annual INR range, not inferred conversion."""
+    matches = ANNUAL_RANGE.findall(listing.description)
+    if len(set(matches)) != 1:
+        provider = ("Source field: " + listing.salary + ". Pay period unverified. ") if listing.salary else ""
+        return provider + "Unknown for comparison. No unambiguous annual INR range was found."
+    low, high = map(int, matches[0])
+    if low > high:
+        return "Unknown for comparison. Confirm compensation with the employer."
+    base = f"Listing text states {low}–{high} LPA. Confirm base pay versus total compensation."
+    preferred = next((value for _, kind, value, _ in items if kind == "salary"), None)
+    if not preferred:
+        return base + " No personal target saved."
+    first, last = map(int, preferred.split("-"))
+    return base + (f" Overlaps your {first}–{last} LPA target." if max(low, first) <= min(high, last)
+                   else f" Does not overlap your {first}–{last} LPA target.")
