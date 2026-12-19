@@ -93,3 +93,75 @@ class TailorLinkTest(unittest.TestCase):
             self.assertNotIn("<script",html)
         with patch.object(app,"MATCHER_LINK",False):
             self.assertNotIn("/match",app.row(job)+app.shell("Engineer","",""))
+
+
+class BrowseTests(unittest.TestCase):
+    def job(self, **kwargs):
+        return {
+            "applicationLink": "https://employer.example/jobs/1?source=himalayas",
+            "locationRestrictions": ["India"],
+            "companyName": "Example",
+            "title": "AI Engineer",
+            **kwargs,
+        }
+
+    def test_title_groups_and_city_only_from_listing(self):
+        self.assertEqual(app.role_group("Machine learning engineer"), "ai")
+        self.assertEqual(app.role_group("Backend engineer"), "engineering")
+        self.assertEqual(app.role_group("Product designer"), "product")
+        self.assertEqual(app.role_group("Account executive"), "sales")
+        self.assertEqual(app.role_group("Strategy lead"), "other")
+        html = app.row(self.job(title="Designer - Mumbai", headquarters="Delhi"))
+        self.assertIn("City not specified", html)
+        self.assertNotIn("Listed city: Mumbai", html)
+        self.assertNotIn("Delhi", html)
+        self.assertIn("Listed city: Bengaluru", app.row(self.job(city=" Bengaluru ")))
+        for value in ("India", "Remote", "<none>", "Bangalore / Delhi", "\n"):
+            self.assertEqual(app.city_label(self.job(city=value)), "")
+
+    def test_dates_and_source_are_explicit_not_employer_confirmed(self):
+        now = 1800000000
+        known = app.row(self.job(pubDate=now-86400, expiryDate=now+86400), now)
+        self.assertIn("Himalayas feed", known)
+        self.assertIn("Feed closing date ", known)
+        self.assertIn("Posted ", known)
+        self.assertIn('href="https://employer.example/jobs/1?source=himalayas"', known)
+        unknown = app.row(self.job(), now)
+        self.assertIn("Feed closing date not listed", unknown)
+        conflict = app.row(self.job(pubDate=now+86400, expiryDate=now+60), now)
+        self.assertIn("Feed dates disagree", conflict)
+        self.assertNotIn("Posted ", conflict)
+        self.assertEqual(app.row(self.job(expiryDate=now-1), now), "")
+
+    def test_filtered_empty_keeps_pagination_and_does_not_infer_city(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            data = {"jobs":[self.job(title="Backend engineer", city="Bengaluru"),
+                            self.job(title="AI Researcher", headquarters="Bengaluru"),
+                            self.job(title="Product Designer", city="Mumbai", locationRestrictions=["US"])],
+                    "totalCount":41}
+            with patch.object(app, "search", return_value=data) as search:
+                def get(path):
+                    base = f"http://127.0.0.1:{server.server_port}"
+                    with urlopen(Request(base + path, headers={"Host":"127.0.0.1:8307"}), timeout=3) as response:
+                        return response.read().decode()
+                html = get("/jobs?q=&experience=mid&role=ai&city=bengaluru&page=2")
+                search.assert_called_once_with("", 2, "mid")
+                self.assertIn("Filter this page", html)
+                self.assertIn("0 shown here", html)
+                self.assertIn("Clear page filters", html)
+                self.assertIn("check the next page", html)
+                self.assertIn("page=3&amp;experience=mid&amp;role=ai&amp;city=bengaluru", html)
+                self.assertNotIn("Mumbai", html)
+                self.assertNotIn("AI Researcher", html)
+                self.assertNotIn("Backend engineer", html)
+                html = get("/jobs?q=&experience=mid&role=ai&city=_unknown&page=2")
+                self.assertIn("1 shown here", html)
+                self.assertIn("AI Researcher", html)
+                self.assertNotIn("Backend engineer", html)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
