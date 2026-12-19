@@ -128,7 +128,8 @@ def row(job):
         posted = " · " + datetime.fromtimestamp(published, timezone.utc).strftime("%d %b %Y")
     ref = listing_ref(job.get("guid")) if MATCHER_LINK else None
     tailor = f'<a href="/match?{escape(urlencode({"listing": ref}), quote=True)}">Tailor résumé for this job</a>' if ref else ""
-    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {experience_text}</p></div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">View listing ↗</a>{tailor}</div></article>'
+    assess = f'<a href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Should I apply?</a>' if ref else ""
+    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {experience_text}</p></div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">View listing ↗</a>{assess}{tailor}</div></article>'
 
 def shell(q, body, experience=""):
     options = "".join(

@@ -161,3 +161,22 @@ limits inside the private worker. Only extracted text reaches the local
 model. PDF files go through the same approval and deletion flow as Word.
 The rollout only replaces idle Matcher gateway and worker containers. It
 does not replace Jobs, Google sign-in or the model.
+
+## Private career workspace
+Open **Should I apply?** from an India listing. It checks the provider's active
+listing, displays evidence and explicitly labels unknowns. Provider links are
+not proof the employer independently confirmed the listing. Salary matches
+require an explicit annual INR range (LPA) in listing text and an optional
+per-account target; there is no global default or score. Requirement excerpts
+are screening cues. Keyword overlaps with user-entered facts are suggestions
+for manual review, not an evidence certification. Remote-first, employer type,
+and working conditions are for manual confirmation; do not infer them.
+
+**Career workspace** stores the private tracker, salary target and
+user-confirmed accomplishments in the existing private gateway SQLite state
+volume, partitioned by verified Google subject. Career notes persist until
+deleted (unlike transient résumé drafts). Export or delete them from the
+workspace; an operator should align backup retention with this disclosure
+before rollout. Interview prompts ask about saved facts without inventing
+answers. Nothing is sent to a model, employer or external tracker. Existing
+PDF and résumé flows are unchanged.

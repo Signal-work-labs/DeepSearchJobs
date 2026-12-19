@@ -1,21 +1,24 @@
 """Private, Google-verified HTTP portal; no test identity mode."""
+from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from html import escape
 from http.server import BaseHTTPRequestHandler
 from bounded_http import BoundedHTTPServer
+import json
 import re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from matcher_adapter import csrf_token, verify_csrf
+from matcher_career import CareerWorkspace, STATUSES, role_fit, salary_evidence
 from matcher_pdf_sections import source_pdf_sections
 from matcher_pdf_layout import arranged_pdf_layout
 from matcher_listings import ORIGIN, PATH
 from matcher_queue import QueueFull
 from matcher_upload_guard import COMPRESSED
 
-GET = {"/match", "/match/draft", "/match/pdf", "/match/original"}
-POST = {"/match/start", "/match/approve", "/match/erase"}
+GET = {"/match", "/match/draft", "/match/pdf", "/match/original", "/match/fit", "/match/career", "/match/career/export"}
+POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save"}
 DRAFT = re.compile(r"[0-9a-f]{32}\Z")
 MULTIPART = re.compile(r'multipart/form-data;\s*boundary=("?[A-Za-z0-9._-]{1,70}"?)\Z', re.IGNORECASE)
 
@@ -25,7 +28,7 @@ h1{font:clamp(36px,7vw,56px) Georgia,serif;line-height:1.06;margin:0 0 20px}p,li
 label{font-weight:700;display:block;margin:24px 0 8px}button,.button{display:inline-block;margin:14px 12px 4px 0;padding:12px 17px;
 border:1px solid #35543e;border-radius:5px;background:#35543e;color:white;font:inherit;text-decoration:none}form{margin-bottom:12px}
 small{color:#4c5b50}section{padding:20px;background:#fffdf8;border:1px solid #dddcd2;border-radius:7px;margin:18px 0}
-.subtle{background:transparent;color:#35543e}.titleline{margin-bottom:5px}input{max-width:100%}"""
+.subtle{background:transparent;color:#35543e}.titleline{margin-bottom:5px}input,textarea,select{max-width:100%;font:inherit}textarea{width:100%;padding:.55rem}h1,h2,h3,p,li{overflow-wrap:anywhere}"""
 LIMITED = "Upload a PDF with selectable text (up to 5 pages) or a Word .docx, up to 2 MB. The draft stays in this workspace temporarily. No application is sent."
 
 
@@ -59,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        if mime == "application/pdf":
+        if mime == "application/pdf" or mime == "application/json":
             self.send_header("Content-Disposition", f'attachment; filename="{download}"')
         if location:
             self.send_header("Location", location)
@@ -71,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(status, '<!doctype html><html lang="en"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{name} · Signalwork Jobs</title><link rel="stylesheet" href="/match/style.css">'
-            f'<main><nav><a href="/jobs">← India jobs</a></nav><h1>{name}</h1>{body}</main></html>')
+            f'<main><nav><a href="/jobs">← India jobs</a> · <a href="/match/career">Career workspace</a></nav><h1>{name}</h1>{body}</main></html>')
 
     def form(self, route, label, *, fields=None, inner="", multipart=False, subtle=False):
         token = csrf_token(self.server.secret, self.identity.key, route, self.identity.session)
@@ -127,11 +130,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Invalid upload field.")
                     fields[key] = value.decode("utf-8")
         else:
-            pairs = parse_qs(data.decode("ascii"), strict_parsing=True, max_num_fields=2)
+            pairs = parse_qs(data.decode("ascii"), strict_parsing=True, max_num_fields=4 if route == "/match/career/save" else 2)
             if any(len(v) != 1 for v in pairs.values()):
                 raise ValueError("Invalid form.")
             fields = {k: v[0] for k, v in pairs.items()}
         allowed = ({"csrf", "listing", "document", "kind"},) if upload else ({"csrf", "draft"},)
+        if route == "/match/career/save":
+            allowed = ({"csrf", "action", "value"}, {"csrf", "action", "value", "id"})
         if set(fields) not in allowed:
             raise ValueError("Invalid form fields.")
         if not verify_csrf(fields["csrf"], self.server.secret, self.identity.key, route, self.identity.session):
@@ -227,6 +232,100 @@ class Handler(BaseHTTPRequestHandler):
             "<p>Check dates, skills, and achievements against your original résumé before approving.</p>" +
             "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) + original_link + erase)
 
+    def career(self, route, query, flow):
+        bank = CareerWorkspace(flow.queue.path)
+        account = self.identity.key
+        if route == "/match/career/save":
+            if self.command != "POST" or query:
+                raise LookupError("Not found.")
+            fields = self.read_form(route)
+            action, value = fields["action"], fields["value"]
+            if action == "edit":
+                value = fields["id"] + ":" + value if "id" in fields else ""
+            if action == "track":
+                listing = flow.listing_loader(value)
+                value = listing.title + " · " + listing.company + " · " + value
+            bank.edit(account, action, value, "Considering" if action == "track" else "")
+            section = {"track":"#tracker", "update":"#tracker", "fact":"#accomplishments",
+                       "edit":"#accomplishments", "salary":"#preferences"}.get(action, "")
+            return self.respond(303, b"", location="/match/career" + section)
+        if self.command != "GET":
+            raise LookupError("Not found.")
+        items = bank.edit(account, "list", "")
+        if route == "/match/career/export":
+            if query:
+                raise LookupError("Not found.")
+            records = [{"kind": kind, "value": value, "status": status} for _,kind,value,status in items]
+            return self.respond(200, json.dumps(records, ensure_ascii=False), "application/json", download="career-workspace.json")
+        if route == "/match/fit":
+            ref = self.only_query(query, "listing")
+            try:
+                listing = flow.listing_loader(ref)
+            except (ValueError, OSError, LookupError):
+                return self.page("Listing could not be verified",
+                                 '<p>It may have expired, changed eligibility, or be temporarily unavailable. '
+                                 'Do not assume it is still open.</p><p><a href="/jobs">Back to India jobs</a></p>', 400)
+            day = lambda x: datetime.fromtimestamp(x, timezone.utc).strftime("%d %b %Y") if x else "Not listed"
+            excerpts = []
+            for requirement, matches in role_fit(listing, items):
+                related = ("Saved facts to check: " + " / ".join(matches)) if matches else "No matching saved fact. Verify before treating this as a gap."
+                excerpts.append(f"<li><q>{escape(requirement)}</q><p>{escape(related)}</p></li>")
+            details = (
+                f"<p>{escape(listing.company)} · India eligibility confirmed in the Himalayas listing. "
+                "Confirm payroll and time-zone requirements with the employer.</p>"
+                f"<p>Work type: {escape(listing.work_type or 'Not listed')}. "
+                f"Salary: {escape(salary_evidence(listing, items))} "
+                "Confirm pay period, base pay and total compensation with the employer.</p>"
+                f"<p>Posted {day(listing.published)} · Listed expiry {day(listing.expires)} · Checked {day(listing.checked_at)}</p>"
+                f'<p><a href="{escape(ORIGIN + ref, quote=True)}">Himalayas listing</a> · '
+                f'<a href="{escape(listing.apply_url, quote=True)}" rel="noopener noreferrer">Application source</a>. '
+                "The application link is supplied by Himalayas; employer-site freshness is not independently verified.</p>"
+                "<h2>Requirements and evidence to check</h2><p>No score is assigned. "
+                "Decide against employer requirements and your confirmed experience.</p>"
+                + ("<ul>" + "".join(excerpts) + "</ul>" if excerpts else "<p>No clear requirement excerpt was identified. Read the original listing.</p>")
+            )
+            return self.page("Should I apply? · " + listing.title, details
+                    + self.form("/match/career/save", "Save to my tracker", fields={"action":"track", "value":ref})
+                    + f'<p><a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a></p>')
+        if query:
+            raise LookupError("Not found.")
+        facts, tracker = [], []
+        for ident, kind, value, status in items:
+            remove = self.form("/match/career/save", "Delete", fields={"action":"remove", "value":ident}, subtle=True)
+            if kind == "salary":
+                continue
+            if kind == "fact":
+                edit = self.form("/match/career/save", "Save edit", fields={"action":"edit", "id":ident},
+                                 inner=f'<label>Edit fact <textarea name="value" rows="3" maxlength="500" required>{escape(value)}</textarea></label>')
+                facts.append(f"<section><p>{escape(value)}</p><p>Interview practice: Explain your role, what you did, "
+                             f"and how you know the outcome. Use only what you can demonstrate.</p>{edit}{remove}</section>")
+            else:
+                title, _, ref = value.rpartition(" · ")
+                links = escape(urlencode({"listing":ref}), quote=True)
+                review = (f'<a href="/match/fit?{links}">Recheck listing</a> · '
+                          f'<a href="/match?{links}">Tailor résumé for this job</a>') if PATH.fullmatch(ref) else ""
+                steps = {"Considering":"Confirm eligibility and compensation.", "Preparing":"Pick your strongest relevant evidence.",
+                         "Applied":"Note the date privately and decide when to follow up.", "Interviewing":"Practice a result you can substantiate.",
+                         "Closed":"Review what you learned for the next role."}
+                choices = "".join(f'<option value="{ident}:{stage}"'
+                                  + (" selected" if stage == status else "") + f">{stage}</option>" for stage in sorted(STATUSES))
+                update = self.form("/match/career/save", "Update stage", fields={"action":"update"},
+                                   inner=f'<label>Stage <select name="value">{choices}</select></label>')
+                tracker.append(f"<section><h3>{escape(title or value)}</h3><p>{escape(steps.get(status,''))}</p>"
+                               f"<p>{review}</p>{update}{remove}</section>")
+        form = self.form("/match/career/save", "Save fact", fields={"action":"fact"},
+                         inner='<label for="fact">An accomplishment you can confirm</label><textarea id="fact" name="value" rows="4" maxlength="500" required></textarea>')
+        target = next((value for _, kind, value, _ in items if kind == "salary"), "")
+        salary_form = self.form("/match/career/save", "Save salary target", fields={"action":"salary"},
+                           inner=f'<label>Annual INR target (LPA) <input name="value" value="{escape(target, quote=True)}" placeholder="20-30" maxlength="9" required></label>')
+        clear_form = self.form("/match/career/save", "Delete all career data", fields={"action":"clear"},
+                           inner='<label>Type CLEAR to confirm <input name="value" required maxlength="5"></label>', subtle=True)
+        return self.page("Career workspace", "<p>Private to this Google account, stored here until you delete it. "
+                         "Do not enter customer names, secrets, or private employer information.</p>" + '<h2 id="preferences">Salary preference</h2>' + salary_form +
+                         '<h2 id="accomplishments">Accomplishment bank</h2>' + form + "".join(facts)
+                         + '<h2 id="tracker">My application tracker</h2>' + ("".join(tracker) or "<p>Save a role from its fit check. Nothing is sent to employers.</p>")
+                         + '<h2>My data</h2><p><a href="/match/career/export">Export career data</a></p>' + clear_form)
+
     def handle_portal(self):
         try:
             if len(self.path) > 640:
@@ -244,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.page("Google access confirmed",
                     "<p>Your account can reach Resume Matcher. Uploads are not enabled.</p>")
             flow = self.server.workflow
+            if route in {"/match/fit", "/match/career", "/match/career/save", "/match/career/export"}:
+                return self.career(route, url.query, flow)
             if self.command == "GET":
                 if route not in GET:
                     raise LookupError("Not found.")

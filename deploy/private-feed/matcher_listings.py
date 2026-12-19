@@ -19,6 +19,11 @@ class Listing:
     company: str
     description: str
     apply_url: str
+    work_type: str = ""
+    salary: str = ""
+    published: int | None = None
+    expires: int | None = None
+    checked_at: int | None = None
 
 
 class PlainDescription(HTMLParser):
@@ -89,4 +94,15 @@ def load_listing(path, *, transport=None, clock=time):
     apply_url = safe_link(job.get("applicationLink"))
     if not isinstance(title, str) or not 0 < len(title) <= 300 or not isinstance(company, str) or not 0 < len(company) <= 300 or not apply_url:
         raise ValueError("The job description is unavailable.")
-    return Listing(title, company, plain, apply_url)
+    work = job.get("employmentType")
+    currency = job.get("currency")
+    low, high = job.get("minSalary"), job.get("maxSalary")
+    salary = ""
+    if isinstance(currency, str) and len(currency) == 3 and currency.isascii() and currency.isalpha():
+        nums = [x for x in (low, high) if type(x) is int and 0 < x < 100_000_000]
+        if nums:
+            salary = currency.upper() + " " + "–".join(f"{x:,}" for x in sorted(set(nums)))
+    published = job.get("pubDate")
+    return Listing(title, company, plain, apply_url, work[:100] if isinstance(work, str) else "", salary,
+                   published if type(published) is int and 0 < published < 4102444800 else None,
+                   expiry if expiry < 4102444800 else None, int(clock()))
