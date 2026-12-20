@@ -336,6 +336,40 @@ class TestPortal(unittest.TestCase):
         self.now = 2801  # Past the synthetic Google token expiry.
         self.assertEqual(self.req("/match", 1)[0], 403)
 
+    def test_interview_preparation_is_private_and_saved_role_specific(self):
+        other = REF + "-other"
+        def loader(ref):
+            return Listing("Platform engineer" if ref == other else "Backend developer",
+                           "Second Co." if ref == other else "First Co.",
+                           "Kubernetes deployments required." if ref == other else
+                           "Python APIs required. Database migrations required.", "https://example.test")
+        self.workflow.listing_loader = loader
+        routes = ["/match/interview?" + urlencode({"listing": ref}) for ref in (REF, other)]
+        self.assertEqual(self.req(routes[0])[0],403)
+        self.assertEqual(self.req(routes[0],1)[0],404)
+        def save(action,value):
+            _, _, page = self.req("/match/career",1)
+            token = self.tokens(page)[0].decode()
+            return self.req("/match/career/save",1,method="POST",
+                            data=urlencode({"csrf":token,"action":action,"value":value}),
+                            mime="application/x-www-form-urlencoded")[0]
+        self.assertEqual(save("track",REF),303)
+        self.assertIn(b"No matching saved example",self.req(routes[0],1)[2])
+        self.assertEqual(self.req(routes[0],2)[0],404)
+        self.assertEqual(save("fact","Built Python APIs for weekly reporting"),303)
+        self.assertEqual(save("track",other),303)
+        first = self.req(routes[0],1)[2]
+        second = self.req(routes[1],1)[2]
+        self.assertIn(b"Python APIs required.",first)
+        self.assertIn(b"Built Python APIs for weekly reporting",first)
+        self.assertIn(b"Database migrations required.",first)
+        self.assertIn(b"Kubernetes deployments required.",second)
+        self.assertNotIn(b"Built Python APIs for weekly reporting",second)
+        def gone(_):
+            raise ValueError("Expired fixture listing")
+        self.workflow.listing_loader=gone
+        self.assertIn(b"General practice prompt",self.req(routes[0],1)[2])
+
     def test_career_preparation_and_private_data_controls(self):
         def save(user, action, value, **extra):
             status, _, page = self.req("/match/career", user)
