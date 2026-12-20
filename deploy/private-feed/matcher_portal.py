@@ -22,7 +22,8 @@ POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save"}
 DRAFT = re.compile(r"[0-9a-f]{32}\Z")
 MULTIPART = re.compile(r'multipart/form-data;\s*boundary=("?[A-Za-z0-9._-]{1,70}"?)\Z', re.IGNORECASE)
 
-STYLE = b""".pdf-review{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:.75rem;align-items:start}
+STYLE = b""".practice-note{margin-bottom:.7rem}.practice-prompt q{overflow-wrap:anywhere}
+.pdf-review{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:.75rem;align-items:start}
 .pdf-review section{margin:0}.pdf-review h2{margin-top:0}.pdf-review blockquote{margin:.4rem 0 .7rem;overflow-wrap:anywhere}.pdf-review ul{list-style:none;padding:0}
 .template-choice{margin:1rem 0}.template-choice summary{cursor:pointer;padding:.7rem 0;min-height:44px;font-weight:650}
 .template-choice summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
@@ -312,6 +313,39 @@ class Handler(BaseHTTPRequestHandler):
             'The separate download button appears after you approve. Nothing has been submitted.</p></section>' +
             original_link + "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) + erase)
 
+    def interview(self, ref, items, flow):
+        if not PATH.fullmatch(ref):
+            raise LookupError("Not found.")
+        saved = next((title for _, kind, value, _ in items if kind == "track"
+                      for title, _, path in [value.rpartition(" · ")] if path == ref), None)
+        if not saved:
+            return self.page("Save the role before preparing",
+                             '<p>Open the fit check from India jobs and save the role. Then choose Prepare for interview in your tracker.</p>'
+                             '<p><a href="/match/career#tracker">Back to saved roles</a></p>', 404)
+        try:
+            listing = flow.listing_loader(ref)
+        except (ValueError, OSError, LookupError):
+            listing = None
+        prompts = []
+        for i, (requirement, matched) in enumerate(role_fit(listing, items)[:4] if listing else (), 1):
+            fact = (f'<p><strong>Saved example to check:</strong> {escape(matched[0])}</p>'
+                    if matched else '<p>No matching saved example. That does not mean you lack the experience.</p>')
+            prompts.append(f'<section class="practice-prompt"><h2>Practice prompt {i}</h2>'
+                           f'<p><strong>From the listing:</strong> <q>{escape(requirement)}</q></p>'
+                           '<p>What have you done that relates to this requirement? Explain the situation, '
+                           'your own action, and the result you can support.</p>' + fact + '</section>')
+        if not prompts:
+            reason = ("The listing could not be rechecked. No role requirements have been assumed."
+                      if listing is None else "The listing did not provide a clear requirement to quote.")
+            prompts.append(f'<section class="practice-prompt"><h2>General practice prompt</h2><p>{reason}</p>'
+                           '<p>Describe a relevant project: what problem did you own, what did you do, '
+                           'and how do you know it worked?</p></section>')
+        return self.page("Prepare for interview",
+            f'<p class="practice-note"><strong>{escape(saved)}</strong></p>'
+            '<p>Choose a prompt and answer aloud using a real example. This page does not record or score your answers.</p>'
+            '<div class="actions"><a href="/match/career#tracker">Back to saved roles</a>'
+            '<a href="/match/career#accomplishments">Add an accomplishment</a></div>' + "".join(prompts))
+
     def career(self, route, query, flow):
         bank = self.server.career
         if bank is None:
@@ -341,6 +375,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise LookupError("Not found.")
             records = [{"kind": kind, "value": value, "status": status} for _,kind,value,status in items]
             return self.respond(200, json.dumps(records, ensure_ascii=False), "application/json", download="career-workspace.json")
+        if route == "/match/interview":
+            return self.interview(self.only_query(query, "listing"), items, flow)
         if route == "/match/fit":
             ref = self.only_query(query, "listing")
             try:
@@ -409,7 +445,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 title, _, ref = value.rpartition(" · ")
                 links = escape(urlencode({"listing":ref}), quote=True)
-                review = (f'<a class="button" href="/match?{links}">Tailor résumé for this job</a> '
+                review = (f'<a class="button" href="/match/interview?{links}">Prepare for interview</a> '
+                          f'<a href="/match?{links}">Tailor résumé for this job</a> '
                           f'<a href="/match/fit?{links}">Recheck listing</a>') if PATH.fullmatch(ref) else ""
                 steps = {"Considering":"Confirm eligibility and compensation.", "Preparing":"Pick your strongest relevant evidence.",
                          "Applied":"Note the date privately and decide when to follow up.", "Interviewing":"Practice a result you can substantiate.",
@@ -432,13 +469,13 @@ class Handler(BaseHTTPRequestHandler):
         return self.page("Career workspace",
                          '<p class="muted">Private to this Google account until you delete it. '
                          'Leave out customer names, secrets and private employer information.</p>'
-                         '<div class="jump"><a href="#tracker">Applications</a><a href="#accomplishments">Interview prep</a>'
+                         '<div class="jump"><a href="#tracker">Applications</a><a href="#accomplishments">Accomplishment bank</a>'
                          '<a href="#preferences">Preferences and data</a></div><div class="workspace-grid">'
                          '<div><h2 id="tracker" class="anchor">My application tracker</h2>'
-                         + ("".join(tracker) or '<div class="empty"><p>Save a role from its fit check to see your next step here.</p>'
+                         + ("".join(tracker) or '<div class="empty"><p>Save a role from its fit check to track it and prepare for its interview.</p>'
                             '<a href="/jobs">Browse India jobs</a></div>')
-                         + '</div><div><h2 id="accomplishments" class="anchor">Accomplishments and interview prep</h2>'
-                         '<p class="muted">Save a specific example you can back up. Each one becomes an interview prompt.</p>'
+                         + '</div><div><h2 id="accomplishments" class="anchor">Accomplishment bank</h2>'
+                         '<p class="muted">Keep reusable examples you can back up. To practise for a specific role, choose Prepare for interview from its saved card.</p>'
                          + form + "".join(facts) + '</div></div>'
                          '<details id="preferences" class="anchor" open><summary>Salary preference and private data</summary>'
                          + salary_form + '<p><a href="/match/career/export">Export career data</a></p>' + clear_form
@@ -461,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.page("Google access confirmed",
                     "<p>Your account can reach Resume Matcher. Uploads are not enabled.</p>")
             flow = self.server.workflow
-            if route in {"/match/fit", "/match/career", "/match/career/save", "/match/career/export"}:
+            if route in {"/match/fit", "/match/interview", "/match/career", "/match/career/save", "/match/career/export"}:
                 return self.career(route, url.query, flow)
             if self.command == "GET":
                 if route not in GET:
