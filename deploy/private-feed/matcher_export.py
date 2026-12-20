@@ -81,7 +81,9 @@ def resume_pdf(doc):
                 add(title, "heading")
                 add(values)
     if pdf_sections:
-        for kind, line in arranged_pdf_layout(pdf_sections, info.get("name", "")):
+        # Matches are advice shown in the workspace, not duplicated PDF content.
+        source_only = [block for block in pdf_sections if block[0] == "Source résumé"]
+        for kind, line in arranged_pdf_layout(source_only, info.get("name", "")):
             add("• " + line if kind == "bullet" else line, kind)
     return _pdf(story)
 
