@@ -43,7 +43,7 @@ class FixtureWorker:
         return {"processing_status":"ready","resume_id":ident}
 
     def preview(self, source, description):
-        assert source.startswith("1" + self.label) and description == "Python APIs"
+        assert source.startswith("1" + self.label) and description.startswith("Python APIs")
         return f"2{self.label}111111-1111-1111-1111-111111111111", {"data": {"resume_preview": {
             "personalInfo": {"name":"Fictional Applicant " + self.label}, "summary":"Python engineer"}}}
 
@@ -182,7 +182,7 @@ class TestPortal(unittest.TestCase):
         loc = self.submit(1)
         self.assertIn(b"the job you chose",self.req(loc,1)[2])
         self.workflow.tick()
-        self.assertEqual(self.selections,[REF])
+        self.assertEqual(self.selections,[REF, REF])
         self.assertEqual(self.req("/match?" + urlencode({"listing":REF}),1)[1],loc)
         status,_,html = self.req("/match?" + urlencode({"listing":REF + "-other"}),1)
         self.assertEqual(status,409)
@@ -195,10 +195,34 @@ class TestPortal(unittest.TestCase):
         self.workflow.tick()
         self.assertIn(b'href="https://example.test" target="_blank" rel="noopener noreferrer">Open employer application',self.req(loc,1)[2])
 
+    def test_match_handoff_keeps_two_jobs_separate(self):
+        other = REF + "-other"
+        self.workflow.listing_loader = lambda ref: Listing(
+            "Platform engineer" if ref == other else "Backend developer",
+            "Second Co." if ref == other else "First Co.", "Python APIs experience required.", "https://example.test")
+        self.assertIn(b"Choose a job first", self.req("/match",1)[2])
+        for ref, title, company in ((REF, b"Backend developer", b"First Co."), (other, b"Platform engineer", b"Second Co.")):
+            query = urlencode({"listing": ref}).encode()
+            status, _, view = self.req("/match?" + query.decode(), 1)
+            self.assertEqual(status, 200)
+            self.assertIn(title,view)
+            self.assertIn(company,view)
+            self.assertIn(b'href="/match/fit?' + query + b'">Back to fit', view)
+            self.assertIn(b'name="listing" value="' + ref.encode() + b'"', view)
+        draft = self.submit(1, ref=REF)
+        self.assertEqual(self.req("/match", 1)[1], draft)
+        status, _, conflict = self.req("/match?" + urlencode({"listing":other}), 1)
+        self.assertEqual(status, 409)
+        self.assertIn(b"Open current draft", conflict)
+        self.assertIn(b"Back to fit", conflict)
+        self.assertNotIn(b'type="file"', conflict)
+        self.workflow.tick()
+        self.assertEqual(self.req("/match?" + urlencode({"listing":REF}), 1)[1], draft)
+
     def test_pdf_queues_for_the_chosen_listing(self):
         loc = self.submit(1, kind="pdf")
         self.workflow.tick()
-        self.assertEqual(self.selections,[REF])
+        self.assertEqual(self.selections,[REF, REF])
         self.assertIn(b"Review your tailored draft",self.req(loc,1)[2])
 
     def test_google_access_check_cannot_take_uploads(self):

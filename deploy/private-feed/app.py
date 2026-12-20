@@ -180,7 +180,7 @@ def row(job, now=None):
     city_text = f"Listed city: {escape(city)}" if city else "City not specified"
     ref = listing_ref(job.get("guid")) if MATCHER_LINK else None
     tailor = f'<a href="/match?{escape(urlencode({"listing": ref}), quote=True)}">Tailor résumé for this job</a>' if ref else ""
-    assess = f'<a href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Should I apply?</a>' if ref else ""
+    assess = f'<a class="fit-action" href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Should I apply?</a>' if ref else ""
     return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p></div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">View listing ↗</a>{assess}{tailor}</div></article>'
 
 def shell(q, body, experience="", facets=""):
@@ -189,25 +189,32 @@ def shell(q, body, experience="", facets=""):
         for key, (label, _) in EXPERIENCE.items()
     )
     logout = "<p><a href=\"/oauth2/sign_out?rd=/oauth2/sign_in\">Sign out</a></p>" if SIGN_OUT else ""
-    matcher = ('<section class="resume-card" aria-label="Career tools"><p>Use <strong>Should I apply?</strong> to check a listing, '
-               'then tailor your résumé when you’re ready.</p><div class="resume-links">'
-               '<a href="/match/career">Career workspace</a><a href="/match">Open your current draft</a>'
-               '</div></section>') if MATCHER_LINK else ""
+    matcher = ('<a href="/match/career">Career workspace</a><a href="/match">Résumé matcher</a>'
+               if MATCHER_LINK else "")
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
 <title>DeepSearchJobs · Private feed mode</title>
 <style>
 *{{box-sizing:border-box}}body{{margin:0;background:#f7f6f1;color:#1f2923;font:16px/1.5 system-ui,sans-serif}}main{{max-width:820px;margin:auto;padding:32px 18px 60px}}header{{padding-bottom:16px;border-bottom:1px solid #cdd4cb}}h1{{font-size:clamp(30px,6vw,52px);letter-spacing:-.04em;margin:.12em 0}}header p{{margin:.2em 0}}.eyebrow{{font-size:.8rem;text-transform:uppercase;letter-spacing:.12em}}form{{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,max-content) auto;gap:10px;margin:20px 0 6px;align-items:end}}form label{{display:block;font-size:.85rem;font-weight:600;margin-bottom:4px}}input,select{{width:100%;min-width:0;background:white;border:1px solid #707d72;padding:11px;font:inherit;border-radius:6px}}button{{border:0;background:#254c38;color:white;border-radius:6px;padding:11px 16px;font:inherit}}a{{color:#254c38;text-underline-offset:3px}}article{{padding:14px 0;border-bottom:1px solid #cdd4cb;display:flex;justify-content:space-between;align-items:center;gap:16px}}article h2{{font-size:1.05rem;margin:0}}article p{{margin:.12em 0;color:#45524a;font-size:.9rem}}article>div{{min-width:0}}article h2{{overflow-wrap:anywhere}}article a{{overflow-wrap:anywhere}}nav{{display:flex;gap:16px;margin-top:18px}}.filter-note{{margin:0 0 18px;color:#45524a;font-size:.85rem}}@media(max-width:490px){{form{{grid-template-columns:minmax(0,1fr) auto}}form>div:first-child{{grid-column:1/-1}}article{{align-items:flex-start;flex-direction:column;gap:6px}}}}
-.resume-card{{margin:20px 0 24px;padding:16px 18px;border:1px solid #cdd4cb;border-radius:8px;background:#fffdf8}}
-.resume-card p{{font-size:.92rem;margin:0;color:#45524a}}.resume-links{{display:flex;flex-wrap:wrap;gap:0 14px}}.resume-links a{{display:inline-flex;align-items:center;min-height:44px}}.actions{{display:flex;flex-direction:column;align-items:flex-end;gap:4px}}@media(max-width:490px){{.actions{{align-items:flex-start}}}}
+main{{padding-top:16px}}h1{{font-size:clamp(27px,5vw,42px);line-height:1.15}}
+header{{padding-bottom:8px}}header p{{font-size:.875rem}}.top-links{{margin:0 0 8px;flex-wrap:wrap;gap:0 14px}}
+.top-links a,.actions a,summary{{display:inline-flex;align-items:center;min-height:44px}}
+.top-links p{{margin:0}}.actions{{display:flex;flex-wrap:wrap;gap:0 12px;justify-content:flex-end}}
+.fit-action{{font-weight:700}}article .actions{{flex:0 1 auto}}.page-heading{{margin:12px 0 2px}}
+.search{{display:block;margin:12px 0 4px}}.search-row{{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}}
+.search details,.filter-section{{margin:3px 0}}summary{{display:list-item;padding:10px 0;font-weight:650;color:#254c38;cursor:pointer}}
+summary:focus-visible{{outline:2px solid #254c38;outline-offset:3px}}
+@media(max-width:490px){{article .actions{{justify-content:flex-start}}}}
 .facets{{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;margin-top:8px}}.filter-section{{padding:12px 14px;border:1px solid #cdd4cb;border-radius:8px;background:#fffdf8}}.filter-section h2{{font-size:1rem;margin:0}}.filter-section .filter-note{{margin:3px 0 8px}}.source-line span{{font-weight:650}}.page-heading{{font-size:1.1rem;margin-bottom:4px}}.page-summary{{margin:0 0 4px;color:#45524a;font-size:.88rem}}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{{outline:2px solid #254c38;outline-offset:3px}}@media(max-width:490px){{.facets{{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}.facets>div:first-of-type{{grid-column:auto}}.facets button{{grid-column:1/-1;justify-self:start}}}}
-</style></head><body><main><header><p class="eyebrow">Private feed mode</p><h1>DeepSearchJobs</h1>
-<p>Remote roles explicitly open to India in the <a href="https://himalayas.app/jobs">Himalayas</a> feed. Worldwide and unlabelled roles are hidden. Feed details are not employer confirmation; check the employer’s page before applying.</p>{logout}</header>
-<form action="/jobs" method="get">
-<div><label for="q">Search all feed pages</label><input id="q" name="q" value="{escape(q,quote=True)}" maxlength="80" placeholder="AI Engineer"></div>
-<div><label for="experience">Experience level</label><select id="experience" name="experience" aria-describedby="experience-note"><option value="">Any level</option>{options}</select></div><button>Search</button></form>
-<p class="filter-note" id="experience-note">Uses levels listed by Himalayas, not a minimum number of years. Choose Any level to include unlabelled jobs.</p>
-{matcher}{facets}{body}</main></body></html>'''
+</style></head><body><main><header>{('<nav class="top-links" aria-label="Jobs navigation">' + matcher + logout + "</nav>") if matcher or logout else ""}
+<h1>India remote jobs</h1><p>Jobs listed as open to India by <a href="https://himalayas.app/jobs">Himalayas</a>. Confirm details with the employer.</p></header>
+<form class="search" action="/jobs" method="get">
+<label for="q">Search all feed pages</label>
+<div class="search-row"><input id="q" name="q" value="{escape(q,quote=True)}" maxlength="80" placeholder="AI Engineer"><button>Search</button></div>
+<details><summary>Experience level{(" · " + EXPERIENCE[experience][0]) if experience else ""}</summary>
+<div><label for="experience">Experience level</label><select id="experience" name="experience" aria-describedby="experience-note"><option value="">Any level</option>{options}</select></div>
+<p class="filter-note" id="experience-note">Uses the level listed by Himalayas, not years of experience.</p><button>Apply experience filter</button></details></form>
+{facets}{body}</main></body></html>'''
 
 
 
@@ -242,15 +249,15 @@ def facet_form(q, experience, page, role, city, cities, groups):
     )
     clear = (f'<a href="/jobs?{escape(urlencode(context), quote=True)}">Clear page filters</a>'
              if role or city else "")
-    return (f'<section class="filter-section" aria-labelledby="filters-title">'
-            f'<h2 id="filters-title">Filter this page</h2>'
+    return (f'<details class="filter-section">'
+            f'<summary>Filter this page{(" · active" if role or city else "")}</summary>'
             f'<p class="filter-note" id="facet-note">These filters narrow the current feed page. '
             f'Role groups use job titles. A city appears only when the listing names one; '
             f'jobs without a city can still be open to India.</p>'
             f'<form class="facets" action="/jobs" method="get" aria-describedby="facet-note">{hidden}'
             f'<div><label for="role">Role group</label><select id="role" name="role">{role_options}</select></div>'
             f'<div><label for="city">Listed city</label><select id="city" name="city">{city_options}</select></div>'
-            f'<button>Filter page</button></form>{clear}</section>')
+            f'<button>Filter page</button></form></details>{clear}')
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "PrivateJobs"

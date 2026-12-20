@@ -22,7 +22,8 @@ POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save"}
 DRAFT = re.compile(r"[0-9a-f]{32}\Z")
 MULTIPART = re.compile(r'multipart/form-data;\s*boundary=("?[A-Za-z0-9._-]{1,70}"?)\Z', re.IGNORECASE)
 
-STYLE = b"""*{box-sizing:border-box}
+STYLE = b""".fit-quick{padding-left:1.15rem;margin:.55rem 0}.fit-quick li+li{margin-top:.35rem}
+*{box-sizing:border-box}
 :root{color-scheme:light;--page:#f5f4ed;--ink:#202923;--quiet:#45544a;--line:#d4d7cb;--paper:#fffdf8;--accent:#294934;--shade:#eaf0e6}
 body{margin:0;background:var(--page);color:var(--ink);font:1rem/1.55 system-ui,sans-serif}
 main{max-width:50rem;margin:auto;padding:1.25rem 1.1rem 3rem}.workspace{max-width:68rem}
@@ -331,12 +332,26 @@ class Handler(BaseHTTPRequestHandler):
             decision = ("Some requirements overlap with your saved facts. Check the remaining requirements and confirm pay before applying."
                         if has_fact_evidence else
                         "The listing is open to India, but your fit is not yet established. Check the requirements and confirm pay before applying.")
+            def short(value):
+                return escape(value if len(value) <= 170 else value[:169].rstrip() + "…")
+            overlap = next(((requirement, matches[0]) for requirement, matches in fit_rows if matches), None)
+            unconfirmed = next((requirement for requirement, matches in fit_rows if not matches), None)
+            quick_evidence = '<ul class="fit-quick">'
+            if overlap:
+                quick_evidence += f'<li><strong>Saved fact to check:</strong> {short(overlap[1])} <small>against “{short(overlap[0])}”</small></li>'
+            else:
+                quick_evidence += "<li><strong>Saved evidence:</strong> No overlap established from your saved facts.</li>"
+            if unconfirmed:
+                quick_evidence += f'<li><strong>Still to check:</strong> {short(unconfirmed)}</li>'
+            else:
+                quick_evidence += "<li><strong>Still to check:</strong> " + ("Confirm requirements and pay with the employer." if fit_rows else "No clear requirements were supplied in the feed description.") + "</li>"
+            quick_evidence += '</ul>'
             decision_card = ('<section class="fit-decision" aria-label="Fit decision"><h2>Before you apply</h2>'
-                    + f'<p>{escape(decision)}</p><div class="actions">'
+                    + f'<p>{escape(decision)}</p>{quick_evidence}<div class="actions">'
                     + self.form("/match/career/save", "Save to my tracker", fields={"action":"track", "value":ref})
                     + f'<a href="/match?{escape(urlencode({"listing":ref}), quote=True)}">Tailor résumé for this job</a> '
                     + f'<a href="{escape(listing.apply_url, quote=True)}" rel="noopener noreferrer">Employer source</a></div></section>')
-            return self.page("Should I apply? · " + listing.title, decision_card + details)
+            return self.page("Should I apply? · " + listing.title, f'<p class="muted">{escape(listing.company)}</p>' + decision_card + details)
         if query:
             raise LookupError("Not found.")
         facts, tracker = [], []
@@ -414,6 +429,8 @@ class Handler(BaseHTTPRequestHandler):
                     ref = self.only_query(url.query, "listing") if url.query else None
                     if ref is not None and not PATH.fullmatch(ref):
                         raise ValueError("Choose an India-eligible Jobs listing.")
+                    back_to_fit = (f'<p><a href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Back to fit</a></p>'
+                                   if ref is not None else "")
                     current = flow.current(self.identity)
                     if current:
                         held = flow.inspect(self.identity, current)
@@ -424,15 +441,21 @@ class Handler(BaseHTTPRequestHandler):
                             f'<p>Your current draft was made for <a href="{escape(ORIGIN + held["listing_ref"], quote=True)}" '
                             'target="_blank" rel="noopener noreferrer">a different listing</a>. '
                             'Delete it before tailoring your résumé for this job.</p>'
-                            f'<p><a class="button" href="/match/draft?draft={current}">Open current draft</a></p>', 409)
+                            f'<p><a class="button" href="/match/draft?draft={current}">Open current draft</a></p>' + back_to_fit, 409)
                     if ref is None:
                         return self.page("Choose a job first",
                             '<p>Open the Jobs list and choose <strong>Tailor résumé for this job</strong> on the listing you want to apply for.</p>'
                             '<p><a class="button" href="/jobs">Browse India jobs</a></p>')
+                    try:
+                        selected = flow.listing_loader(ref)
+                    except (ValueError, OSError, LookupError):
+                        return self.page("Listing could not be verified",
+                            '<p>Return to the fit check or choose another role. No résumé has been uploaded.</p>' +
+                            back_to_fit, 400)
                     controls = '<label for="resume">Your résumé</label><input id="resume" type="file" name="document" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>'
                     return self.page("Tailor your résumé for this job",
-                        f'<p><a href="{escape(ORIGIN + ref, quote=True)}" target="_blank" rel="noopener noreferrer">View the job you chose ↗</a></p>'
-                        f"<p>{LIMITED}</p>" +
+                        f'<p><strong>{escape(selected.title)}</strong> · {escape(selected.company)}</p>' +
+                        back_to_fit + f"<p>{LIMITED}</p>" +
                         self.form("/match/start", "Create a draft", fields={"listing":ref}, inner=controls, multipart=True))
                 ident = self.only_query(url.query, "draft")
                 if not DRAFT.fullmatch(ident):
