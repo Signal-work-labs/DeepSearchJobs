@@ -22,7 +22,12 @@ POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save"}
 DRAFT = re.compile(r"[0-9a-f]{32}\Z")
 MULTIPART = re.compile(r'multipart/form-data;\s*boundary=("?[A-Za-z0-9._-]{1,70}"?)\Z', re.IGNORECASE)
 
-STYLE = b""".fit-quick{padding-left:1.15rem;margin:.55rem 0}.fit-quick li+li{margin-top:.35rem}
+STYLE = b""".pdf-review{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:.75rem;align-items:start}
+.pdf-review section{margin:0}.pdf-review h2{margin-top:0}.pdf-review blockquote{margin:.4rem 0 .7rem;overflow-wrap:anywhere}.pdf-review ul{list-style:none;padding:0}
+.template-choice{margin:1rem 0}.template-choice summary{cursor:pointer;padding:.7rem 0;min-height:44px;font-weight:650}
+.template-choice summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:630px){.pdf-review{grid-template-columns:1fr}}
+.fit-quick{padding-left:1.15rem;margin:.55rem 0}.fit-quick li+li{margin-top:.35rem}
 *{box-sizing:border-box}
 :root{color-scheme:light;--page:#f5f4ed;--ink:#202923;--quiet:#45544a;--line:#d4d7cb;--paper:#fffdf8;--accent:#294934;--shade:#eaf0e6}
 body{margin:0;background:var(--page);color:var(--ink);font:1rem/1.55 system-ui,sans-serif}
@@ -174,6 +179,40 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid request.")
         return args[name][0]
 
+    def original_first_pdf(self, ident, draft, original, erase):
+        listing = draft["listing"]
+        review = draft["review"]
+        pdf_sections = source_pdf_sections(review)
+        matches = next((lines for title, lines in pdf_sections or [] if title == "Relevant wording"), [])
+        if matches:
+            snippets = "".join(f'<li><blockquote>{escape(line)}</blockquote></li>' for line in matches)
+            advice = ('<p>These quotes from your résumé share wording with the listing. '
+                      'Consider moving the strongest relevant evidence higher.</p>'
+                      f'<ul>{snippets}</ul><p class="muted">Word overlap is not a qualification check.</p>')
+        else:
+            advice = ('<p>No specific overlap was identified. Compare the employer’s requirements '
+                      'with your experience and keep only claims you can substantiate.</p>')
+        suggestions = ('<section aria-labelledby="pdf-suggestions"><h2 id="pdf-suggestions">Suggestions for this role</h2>'
+                       '<p><strong>Not applied to your PDF.</strong> Edit your original Word, Docs, or design file '
+                       'and export it again to preserve its layout.</p>' + advice + '</section>')
+        if review.get("customSections") and not pdf_sections:
+            template = '<p class="muted">The app template is not available for this résumé. Your original remains available.</p>'
+        else:
+            preview = (f'<p><a href="/match/pdf-preview?draft={ident}" target="_blank" rel="noopener noreferrer">'
+                       'Preview app-template PDF ↗</a></p>')
+            export = (f'<a class="button" href="/match/pdf?draft={ident}">Download app-template PDF</a>'
+                      if draft["state"] == "approved" else
+                      self.form("/match/approve", "Approve app-template PDF", fields={"draft": ident}))
+            template = ('<details class="template-choice"><summary>Optional: use the app’s single-column PDF template</summary>'
+                        '<p>This separate copy is rebuilt from extracted text. It won’t keep the original layout, '
+                        'fonts, or page count. Check the preview before choosing to use it.</p>' +
+                        preview + export + '</details>')
+        return self.page("Review your résumé", f'<p>For <strong>{escape(listing.title)}</strong> · {escape(listing.company)}</p>'
+                         f'<div class="pdf-review">{original}{suggestions}</div>' +
+                         '<p class="muted">Nothing has been submitted.</p>' + template +
+                         f'<p><a href="{escape(listing.apply_url, quote=True)}" target="_blank" rel="noopener noreferrer">'
+                         'Open employer application ↗</a></p>' + erase)
+
     def draft_ui(self, ident, draft):
         link = "/match/draft?draft=" + ident
         erase = self.form("/match/erase", "Delete draft and résumé", fields={"draft": ident}, subtle=True)
@@ -181,11 +220,11 @@ class Handler(BaseHTTPRequestHandler):
         original_link = (
             '<section aria-label="Original uploaded PDF"><h2>Original uploaded PDF</h2>'
             f'<p class="muted">File reference: <code>{escape(draft["original_pdf_ref"])}</code>. '
-            'This is the exact PDF uploaded for this draft, not the tailored version.</p>'
+            'Same file, layout, and page count. No changes were applied.</p>'
             f'<div class="actions"><a href="/match/original-preview?draft={ident}" target="_blank" '
             'rel="noopener noreferrer">Preview original PDF ↗</a>'
             f'<a href="/match/original?draft={ident}">Download original PDF (unchanged)</a></div>'
-            '<p class="muted">If your browser cannot show the preview, download the PDF and open it on your device.</p></section>'
+            '<p class="muted">If preview doesn’t open, download the PDF instead.</p></section>'
             if draft.get("has_original_pdf") else "")
         tailored_link = (
             f'<a href="/match/pdf-preview?draft={ident}" target="_blank" rel="noopener noreferrer">'
@@ -202,6 +241,8 @@ class Handler(BaseHTTPRequestHandler):
         if state == "failed":
             return self.page("Couldn’t finish this draft",
                 "<p>Delete this attempt and try another PDF or Word file. Nothing was sent to an employer.</p>" + original_link + erase)
+        if original_link:
+            return self.original_first_pdf(ident, draft, original_link, erase)
         listing = draft["listing"]
         summary = (f"<p>Tailored for <strong>{escape(listing.title)}</strong> · {escape(listing.company)}<br>"
                    "<small>Listing from Himalayas. Use this draft for this job only.</small></p>")
@@ -460,10 +501,12 @@ class Handler(BaseHTTPRequestHandler):
                 ident = self.only_query(url.query, "draft")
                 if not DRAFT.fullmatch(ident):
                     raise LookupError("Draft not found.")
-                if route == "/match/pdf":
-                    return self.respond(200, flow.export(self.identity, ident), "application/pdf")
-                if route == "/match/pdf-preview":
-                    return self.respond(200, flow.preview_pdf(self.identity, ident), "application/pdf", inline_pdf=True)
+                if route in {"/match/pdf", "/match/pdf-preview"}:
+                    preview = route == "/match/pdf-preview"
+                    draft = flow.inspect(self.identity, ident)
+                    filename = "app-template-resume.pdf" if draft.get("has_original_pdf") else "tailored-resume.pdf"
+                    pdf = flow.preview_pdf(self.identity, ident) if preview else flow.export(self.identity, ident)
+                    return self.respond(200, pdf, "application/pdf", download=filename, inline_pdf=preview)
                 if route == "/match/original-preview":
                     return self.respond(200, flow.original_pdf(self.identity, ident), "application/pdf",
                                         download="original-resume.pdf", inline_pdf=True)

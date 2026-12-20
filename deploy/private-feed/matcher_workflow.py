@@ -38,6 +38,7 @@ class Draft:
     job: str | None = None
     review: dict | None = None
     approved: str | None = None
+    approved_review_digest: bytes | None = None
 
 
 class MatcherWorkflow:
@@ -101,9 +102,20 @@ class MatcherWorkflow:
                 return None
             return draft.id
 
+    @staticmethod
+    def _review_digest(review):
+        return sha256(json.dumps(review, sort_keys=True, separators=(",", ":")).encode()).digest()
+
+    def _invalidate_changed_approval(self, draft):
+        if (draft.state == "approved" and
+                draft.approved_review_digest != self._review_digest(draft.review)):
+            draft.approved = draft.approved_review_digest = None
+            draft.state = "review"
+
     def inspect(self, identity, ident):
         with self.lock:
             draft = self._owned(identity, ident)
+            self._invalidate_changed_approval(draft)
             return {"id": draft.id, "state": draft.state, "review": deepcopy(draft.review),
                     "listing": draft.listing, "listing_ref": draft.listing_ref, "expires": int(draft.expires),
                     "has_original_pdf": draft.original_pdf is not None,
@@ -112,6 +124,7 @@ class MatcherWorkflow:
     def approve(self, identity, ident):
         with self.lock:
             draft = self._owned(identity, ident)
+            self._invalidate_changed_approval(draft)
             if draft.state == "approved":
                 return
             if draft.state != "review":
@@ -125,6 +138,7 @@ class MatcherWorkflow:
 
         with self.lock:
             draft = self._owned(identity, ident)
+            self._invalidate_changed_approval(draft)
             if draft.state != "approved" or not draft.approved:
                 raise LookupError("Approved draft not found")
             # Render the exact in-memory snapshot the worker approved. No
@@ -137,6 +151,7 @@ class MatcherWorkflow:
 
         with self.lock:
             draft = self._owned(identity, ident)
+            self._invalidate_changed_approval(draft)
             if draft.state not in {"review", "approved"} or draft.review is None:
                 raise LookupError("Tailored preview not available")
             snapshot = deepcopy(draft.review)
@@ -188,7 +203,7 @@ class MatcherWorkflow:
             if draft is None or draft.state == "erasing" or draft.expires <= self.clock():
                 self.queue.finish(claim.id, success=False)
                 return
-            document, review, ref = draft.document, draft.review, draft.listing_ref
+            document, review, ref = draft.document, deepcopy(draft.review), draft.listing_ref
             draft.document = None
             if claim.operation == "preview":
                 draft.state = "matching"
@@ -228,7 +243,12 @@ class MatcherWorkflow:
                     raise MatcherUnavailable("Saved document did not match the reviewed draft")
                 with self.lock:
                     if draft.state != "erasing":
-                        draft.approved, draft.state = approved, "approved"
+                        if self._review_digest(draft.review) == self._review_digest(review):
+                            draft.approved_review_digest = self._review_digest(review)
+                            draft.approved, draft.state = approved, "approved"
+                        else:
+                            draft.approved = draft.approved_review_digest = None
+                            draft.state = "review"
             else:
                 raise MatcherUnavailable("Unsupported operation")
             success = True

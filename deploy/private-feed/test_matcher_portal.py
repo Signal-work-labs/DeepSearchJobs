@@ -103,7 +103,7 @@ class TestPortal(unittest.TestCase):
         self.addCleanup(self.portal.server_close)
         self.addCleanup(self.portal.shutdown)
 
-    def req(self, route, user=None, *, method="GET", data=None, mime=None, disposition=None):
+    def req(self, route, user=None, *, method="GET", data=None, mime=None, disposition=None, filename=None):
         headers = {"Content-Type":mime} if mime else {}
         if user:
             headers["Authorization"] = "Bearer " + tuple(TOKENS)[user-1]
@@ -116,6 +116,8 @@ class TestPortal(unittest.TestCase):
                 self.assertEqual(got.getheader("Content-Type"), "application/pdf")
                 self.assertTrue(got.getheader("Content-Disposition").startswith(disposition + "; "))
                 self.assertIn("frame-ancestors 'none'", got.getheader("Content-Security-Policy"))
+            if filename:
+                self.assertIn(f'filename="{filename}"', got.getheader("Content-Disposition"))
             return got.status, got.getheader("Location"), got.read()
         finally:
             conn.close()
@@ -223,7 +225,7 @@ class TestPortal(unittest.TestCase):
         loc = self.submit(1, kind="pdf")
         self.workflow.tick()
         self.assertEqual(self.selections,[REF, REF])
-        self.assertIn(b"Review your tailored draft",self.req(loc,1)[2])
+        self.assertIn("Review your résumé".encode(),self.req(loc,1)[2])
 
     def test_google_access_check_cannot_take_uploads(self):
         self.portal.allow_uploads = False
@@ -261,12 +263,12 @@ class TestPortal(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn(sha256(originals[user-1]).hexdigest()[:12].encode(), html)
             self.assertNotIn(sha256(originals[2-user]).hexdigest()[:12].encode(), html)
-            self.assertIn(b"Preview tailored PDF", html)
+            self.assertIn(b"Preview app-template PDF", html)
             self.assertIn(b"Preview original PDF", html)
             inline_original = own.replace("/draft", "/original-preview")
             inline_tailored = own.replace("/draft", "/pdf-preview")
             self.assertEqual(self.req(inline_original, user, disposition="inline")[2], originals[user-1])
-            self.assertEqual(self.req(own.replace("/draft", "/original"), user, disposition="attachment")[2], originals[user-1])
+            self.assertEqual(self.req(own.replace("/draft", "/original"), user, disposition="attachment", filename="original-resume.pdf")[2], originals[user-1])
             self.assertEqual(self.req(own.replace("/draft", "/pdf"), user)[0], 404)
             self.assertEqual(self.tenant["matcher-" + ("one" if user == 1 else "two")].source_document, originals[user-1])
             tailored = self.req(inline_tailored, user, disposition="inline")[2]
@@ -278,7 +280,44 @@ class TestPortal(unittest.TestCase):
             approval, _ = self.tokens(html)
             self.assertEqual(self.post("/match/approve", user, approval, own.split("=")[1])[0], 303)
             self.workflow.tick()
-            self.assertEqual(self.req(own.replace("/draft", "/pdf"), user, disposition="attachment")[2], tailored)
+            self.assertEqual(self.req(own.replace("/draft", "/pdf"), user, disposition="attachment", filename="app-template-resume.pdf")[2], tailored)
+
+    def test_pdf_is_original_first_with_literal_suggestions_and_opt_in_template(self):
+        literal = "- Designed Python APIs for a synthetic reporting team."
+        source = [literal, "- Documented recovery steps for on-call engineers."]
+        loc = self.submit(1, kind="pdf")
+        self.workflow.tick()
+        snapshot = {"personalInfo": {"name":"Fictional Applicant 1"}, "customSections": {
+            "pdf_source": {"sectionType":"text", "text":"\n".join(source)},
+            "pdf_matches": {"sectionType":"text", "text":literal}}}
+        with self.workflow.lock:
+            self.workflow.drafts["matcher-one"].review = snapshot
+        _, _, html = self.req(loc, 1)
+        self.assertIn(b"Not applied to your PDF",html)
+        self.assertIn(literal.encode(),html)
+        self.assertIn(b"Suggestions for this role",html)
+        self.assertIn(b'<details class="template-choice">',html)
+        self.assertLess(html.index(b"Preview original PDF"),html.index(b"Preview app-template PDF"))
+        self.assertNotIn(b"Download app-template PDF",html)
+        self.assertEqual(self.req(loc.replace("/draft","/pdf"),1)[0],404)
+        preview = self.req(loc.replace("/draft","/pdf-preview"),1,disposition="inline")[2]
+        pages = PdfReader(BytesIO(preview)).pages
+        text = " ".join(page.extract_text() for page in pages)
+        self.assertEqual(text.count("Designed Python APIs"),1)
+        self.assertIn("Documented recovery steps",text)
+        self.assertNotIn("Match highlights",text)
+        approve,_ = self.tokens(html)
+        self.assertEqual(self.post("/match/approve",1,approve,loc.split("=")[1])[0],303)
+        self.workflow.tick()
+        self.assertIn(b"Download app-template PDF",self.req(loc,1)[2])
+        self.assertEqual(self.req(loc.replace("/draft","/pdf"),1,disposition="attachment")[2],preview)
+        self.assertEqual(self.req(loc.replace("/draft","/pdf"),2)[0],404)
+        with self.workflow.lock:
+            self.workflow.drafts["matcher-one"].review["summary"] = "The review changed after approval."
+        self.assertEqual(self.req(loc.replace("/draft","/pdf"),1)[0],404)
+        _, _, changed = self.req(loc,1)
+        self.assertNotIn(b"Download app-template PDF",changed)
+        self.assertIn(b"Approve app-template PDF",changed)
 
     def test_removed_account_loses_access_without_affecting_teammate(self):
         one, two = self.submit(1), self.submit(2)
