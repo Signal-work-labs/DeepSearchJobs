@@ -1,0 +1,20 @@
+# Optional overlay. No published ports. Attach n8n separately to this dedicated
+# operator-created network. Check address overlap before assigning the IP.
+services:
+  feed:
+    environment:
+      JOBS_DIGEST_DIR: /digest-data
+      JOBS_DIGEST_BIND: ${JOBS_DIGEST_INTERNAL_IP:?set dedicated internal IPv4}
+      JOBS_DIGEST_TOKEN_FILE: /run/digest-token
+    volumes:
+      - ${JOBS_DIGEST_STATE_DIR:?set private owner state directory}:/digest-data
+      - ${JOBS_DIGEST_TOKEN_FILE:?set private credential file}:/run/digest-token:ro
+    networks:
+      auth-feed: {}
+      feed-egress: {}
+      jobs-digest-private:
+        ipv4_address: ${JOBS_DIGEST_INTERNAL_IP:?set dedicated internal IPv4}
+networks:
+  jobs-digest-private:
+    external: true
+    name: jobs-digest-private
