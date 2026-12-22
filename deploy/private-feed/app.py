@@ -149,7 +149,7 @@ def visible_job(job, now):
     expiry = feed_time(job.get("expiryDate"))
     return expiry is None or expiry > now
 
-def row(job, now=None):
+def row(job, now=None, *, digest=False):
     now = datetime.now(timezone.utc).timestamp() if now is None else now
     if not visible_job(job, now):
         return ""
@@ -169,7 +169,7 @@ def row(job, now=None):
     date_conflict = has_date_conflict(job, now)
     posted = ""
     if published is not None and not date_conflict:
-        posted = " · Posted " + datetime.fromtimestamp(published, timezone.utc).strftime("%d %b %Y")
+        posted = (" · Source dated " if digest else " · Posted ") + datetime.fromtimestamp(published, timezone.utc).strftime("%d %b %Y")
     if date_conflict:
         status = "Feed dates disagree"
     elif expiry is None:
@@ -181,9 +181,11 @@ def row(job, now=None):
     ref = listing_ref(job.get("guid")) if MATCHER_LINK else None
     tailor = f'<a href="/match?{escape(urlencode({"listing": ref}), quote=True)}">Tailor résumé for this job</a>' if ref else ""
     assess = f'<a class="fit-action" href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Should I apply?</a>' if ref else ""
-    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p></div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">View listing ↗</a>{assess}{tailor}</div></article>'
+    listing_label = "Himalayas listing ↗" if digest else "View listing ↗"
+    salary = f'<p>{escape(job["digestSalary"])}</p>' if digest else ""
+    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p>{salary}</div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{listing_label}</a>{assess}{tailor}</div></article>'
 
-def shell(q, body, experience="", facets=""):
+def shell(q, body, experience="", facets="", *, digest_enabled=False, digest_page=False):
     options = "".join(
         f'<option value="{key}"{" selected" if experience == key else ""}>{label}</option>'
         for key, (label, _) in EXPERIENCE.items()
@@ -191,6 +193,7 @@ def shell(q, body, experience="", facets=""):
     logout = "<p><a href=\"/oauth2/sign_out?rd=/oauth2/sign_in\">Sign out</a></p>" if SIGN_OUT else ""
     matcher = ('<a href="/match/career">Career workspace</a><a href="/match">Résumé matcher</a>'
                if MATCHER_LINK else "")
+    digest_nav = ('<a href="/jobs">India jobs</a>' if digest_page else '<a href="/jobs?view=digest">Daily AI jobs digest</a>') if digest_enabled else ""
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
 <title>DeepSearchJobs · Private feed mode</title>
@@ -206,15 +209,16 @@ header{{padding-bottom:8px}}header p{{font-size:.875rem}}.top-links{{margin:0 0 
 summary:focus-visible{{outline:2px solid #254c38;outline-offset:3px}}
 @media(max-width:490px){{article .actions{{justify-content:flex-start}}}}
 .facets{{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;margin-top:8px}}.filter-section{{padding:12px 14px;border:1px solid #cdd4cb;border-radius:8px;background:#fffdf8}}.filter-section h2{{font-size:1rem;margin:0}}.filter-section .filter-note{{margin:3px 0 8px}}.source-line span{{font-weight:650}}.page-heading{{font-size:1.1rem;margin-bottom:4px}}.page-summary{{margin:0 0 4px;color:#45524a;font-size:.88rem}}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{{outline:2px solid #254c38;outline-offset:3px}}@media(max-width:490px){{.facets{{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}.facets>div:first-of-type{{grid-column:auto}}.facets button{{grid-column:1/-1;justify-self:start}}}}
-</style></head><body><main><header>{('<nav class="top-links" aria-label="Jobs navigation">' + matcher + logout + "</nav>") if matcher or logout else ""}
-<h1>India remote jobs</h1><p>Jobs listed as open to India by <a href="https://himalayas.app/jobs">Himalayas</a>. Confirm details with the employer.</p></header>
+</style></head><body><main><header>{('<nav class="top-links" aria-label="Jobs navigation">' + digest_nav + matcher + logout + "</nav>") if digest_nav or matcher or logout else ""}
+<h1>{"Daily AI jobs digest" if digest_page else "India remote jobs"}</h1><p>Jobs listed as open to India by <a href="https://himalayas.app/jobs">Himalayas</a>. Confirm details with the employer.</p></header>
+{"<div hidden>" if digest_page else ""}
 <form class="search" action="/jobs" method="get">
 <label for="q">Search all feed pages</label>
 <div class="search-row"><input id="q" name="q" value="{escape(q,quote=True)}" maxlength="80" placeholder="AI Engineer"><button>Search</button></div>
 <details><summary>Experience level{(" · " + EXPERIENCE[experience][0]) if experience else ""}</summary>
 <div><label for="experience">Experience level</label><select id="experience" name="experience" aria-describedby="experience-note"><option value="">Any level</option>{options}</select></div>
 <p class="filter-note" id="experience-note">Uses the level listed by Himalayas, not years of experience.</p><button>Apply experience filter</button></details></form>
-{facets}{body}</main></body></html>'''
+{facets}{"</div>" if digest_page else ""}{body}</main></body></html>'''
 
 
 
@@ -259,6 +263,35 @@ def facet_form(q, experience, page, role, city, cities, groups):
             f'<div><label for="city">Listed city</label><select id="city" name="city">{city_options}</select></div>'
             f'<button>Filter page</button></form></details>{clear}')
 
+def digest_salary(salary):
+    if not salary:
+        return "Salary not listed"
+    low, high = salary["min"], salary["max"]
+    amount = (f"{low:,}–{high:,}" if low and high and low != high else
+              f"{low:,}" if low and high else f"from {low:,}" if low else f"up to {high:,}")
+    return f'Source salary: {salary["currency"]} {amount} · {salary["period"] or "pay period not verified"}'
+
+
+def digest_body(snapshots, now):
+    data = snapshots.read()
+    if not data:
+        return '<p>No digest has arrived yet. <a href="/jobs">Browse India jobs</a> in the meantime.</p>'
+    checked = datetime.fromisoformat(data["checkedAt"])
+    if now.timestamp() - checked.timestamp() > 172800:
+        return '<p>No recent digest is available. <a href="/jobs">Browse India jobs</a> instead.</p>'
+    out = []
+    for job in sorted(data["jobs"], key=lambda row: row["sourceUpdatedAt"] or "", reverse=True):
+        timestamp = lambda field: datetime.fromisoformat(job[field]).timestamp() if job[field] else None
+        link = job["sourceLink"]
+        item = {"title":job["title"], "companyName":job["company"], "guid":link, "applicationLink":link,
+                "locationRestrictions":job["locationRestrictions"], "employmentType":job["employment"],
+                "pubDate":timestamp("sourceUpdatedAt"), "expiryDate":timestamp("listedUntil"),
+                "digestSalary":digest_salary(job["listedSalary"])}
+        out.append(row(item, now.timestamp(), digest=True))
+    note = f'<p>Selected from the Himalayas feed by the daily AI jobs workflow. Last checked {checked:%d %b %Y, %H:%M} UTC. This is a shortlist, not all jobs.</p>'
+    return note + ("".join(out).strip() or "<p>No unexpired roles in this digest. Check the full Jobs feed.</p>")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PrivateJobs"
     sys_version = ""
@@ -290,6 +323,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(404, b"Not found", "text/plain")
         # A blank keyword means all roles; initial entry keeps the existing default.
         args = parse_qs(url.query, max_num_fields=12, keep_blank_values=True) if url.query.count("&") < 12 else {}
+        snapshots = getattr(self.server, "snapshots", None)
+        if args.get("view") == ["digest"]:
+            if snapshots is None:
+                return self.send_body(404, b"Not found", "text/plain")
+            try:
+                fragment = digest_body(snapshots, datetime.now(timezone.utc))
+                status = 200
+            except (OSError, ValueError, KeyError, TypeError):
+                status, fragment = 503, "<p>The digest is temporarily unavailable.</p>"
+            return self.send_body(status, shell("", fragment, digest_enabled=True, digest_page=True).encode())
         q = " ".join(args.get("q", ["AI Engineer"])[0].split())[:80]
         experience = args.get("experience", [""])[0]
         if experience not in EXPERIENCE:
@@ -307,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             msg = "Search is temporarily unavailable. Wait a moment and try again."
             facets = facet_form(q, experience, page, role, city, {}, set()) if role or city else ""
-            return self.send_body(503, shell(q, f'<p role="status">{msg}</p>', experience, facets).encode())
+            return self.send_body(503, shell(q, f'<p role="status">{msg}</p>', experience, facets, digest_enabled=snapshots is not None).encode())
         now = datetime.now(timezone.utc).timestamp()
         jobs = [j for j in data["jobs"][:20] if visible_job(j, now)]
         cities, groups = facet_options(jobs)
@@ -335,7 +378,18 @@ class Handler(BaseHTTPRequestHandler):
                 f' · {len(matching)} shown here</p>') + (results or f"<p>{empty}</p>")
         if nav:
             body += f'<nav aria-label="Results pages">{nav}</nav>'
-        return self.send_body(200, shell(q, body, experience, facets).encode())
+        return self.send_body(200, shell(q, body, experience, facets, digest_enabled=snapshots is not None).encode())
 
 if __name__ == "__main__":
-    BoundedHTTPServer(("0.0.0.0", 8307), Handler).serve_forever()
+    from n8n_digest import configured
+    snapshots, ingest = configured(listing_ref, explicitly_india)
+    with BoundedHTTPServer(("0.0.0.0", 8307), Handler) as feed:
+        feed.snapshots = snapshots
+        if ingest:
+            threading.Thread(target=ingest.serve_forever, daemon=True).start()
+        try:
+            feed.serve_forever()
+        finally:
+            if ingest:
+                ingest.shutdown()
+                ingest.server_close()
