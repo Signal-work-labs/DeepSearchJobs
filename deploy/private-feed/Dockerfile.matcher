@@ -1,9 +1,7 @@
-FROM docker.io/library/python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
-# Apply available signed Debian package upgrades; unfixed advisories still
-# fail the candidate image scan.
-RUN apt-get update \
-    && apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
+FROM docker.io/library/python:3.13-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+# All six pinned dependencies have hash-verified musllinux ARM64 wheels.
+# Use signed Alpine package updates, not a glibc compatibility package.
+RUN apk upgrade --no-cache
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 COPY matcher-gateway-requirements.txt .

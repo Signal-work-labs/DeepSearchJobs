@@ -63,16 +63,34 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the candidate from tracked source
+        id: candidate
         run: |
           docker build --pull -f "deploy/private-feed/${{ matrix.dockerfile }}" -t jobs-security-candidate:local deploy/private-feed
           docker run --rm --network none --entrypoint python jobs-security-candidate:local \
-            -c "import os, importlib.util as i, app; assert os.geteuid() != 0; assert i.find_spec('pip') is None and i.find_spec('ensurepip') is None"
-          if [ "${{ matrix.image }}" = gateway ]; then
-            docker run --rm --network none --entrypoint python jobs-security-candidate:local \
-              -c "import matcher_gateway, matcher_portal, google.auth, cryptography"
-          fi
+            -c "import os, ssl, sqlite3, importlib.util as i, app; assert os.geteuid() == os.getegid() == 65532; assert i.find_spec('pip') is None and i.find_spec('ensurepip') is None; assert ssl.create_default_context().cert_store_stats()['x509_ca'] > 0; assert sqlite3.connect(':memory:').execute('SELECT 1').fetchone() == (1,)"
           docker save --output "$RUNNER_TEMP/jobs-candidate.tar" jobs-security-candidate:local
+      - name: Exercise synthetic tests against exact read-only candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/jobs-tests"
+          fixture="$RUNNER_TEMP/jobs-tests"
+          if [ "${{ matrix.image }}" = gateway ]; then
+            # Only synthetic test modules and a hash-verified PDF reader are
+            # mounted into the candidate; no application source is overlaid.
+            cp deploy/private-feed/test_matcher_{portal,google,google_signature}.py "$fixture/"
+            printf '%s\n' 'pypdf==7.4.1 --hash=sha256:0704ea479dc0c794e559dfc90fa0855abf13b92dc3a8c67ceef09b77b822391a' > "$RUNNER_TEMP/jobs-test-requirements.txt"
+            python3 -m pip download --only-binary=:all: --no-deps --require-hashes -r "$RUNNER_TEMP/jobs-test-requirements.txt" -d "$RUNNER_TEMP/jobs-test-wheels"
+            python3 -m zipfile -e "$RUNNER_TEMP/jobs-test-wheels/pypdf-7.4.1-py3-none-any.whl" "$fixture"
+            tests=(test_matcher_portal test_matcher_google test_matcher_google_signature)
+          else
+            cp deploy/private-feed/test_app.py deploy/private-feed/test_bounded_http.py deploy/private-feed/test_n8n_digest.py "$fixture/"
+            tests=(test_app test_bounded_http test_n8n_digest)
+          fi
+          chmod -R a+rX "$fixture"
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
+            -v "$fixture:/ci-tests:ro" -e PYTHONPATH=/app:/ci-tests \
+            --entrypoint python jobs-security-candidate:local -m unittest -q "${tests[@]}"
       - name: Scan exact candidate archive without Docker socket or credentials
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
         run: |
           docker run --rm -v "$RUNNER_TEMP/jobs-candidate.tar:/image.tar:ro" \
             docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \

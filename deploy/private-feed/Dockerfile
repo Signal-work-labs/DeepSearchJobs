@@ -1,4 +1,6 @@
-FROM docker.io/library/python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
+FROM docker.io/library/python:3.13-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+# Upgrade from Alpine's signed package repositories; the image scan remains strict.
+RUN apk upgrade --no-cache
 # The service is stdlib-only. Remove unnecessary package-install tooling,
 # including ensurepip's bundled pip wheel, from the runtime image.
 RUN python -m pip uninstall -y pip \

@@ -30,15 +30,25 @@ or the release held; do not ignore advisories just to get a passing check.
 
 ## December 23 remediation
 
-Both private image bases are refreshed and digest-pinned. The gateway also
-applies available signed Debian package upgrades (including the bookworm
-util-linux and libc fixes), then installs the unchanged hash-locked app
-requirements using a hash-pinned pip 26.3.1 build. That pip release updates
-vendored msgpack and urllib3. Neither private service uses an installer at
-runtime, so both image builds uninstall pip and remove ensurepip's bundled
-wheel. Candidate smoke tests require the actual runtime to import its
-application modules as non-root and confirm those installer modules are
-absent. The scanner remains unchanged and scans the resulting real filesystem.
+The initial Debian candidates had unfixed base distribution advisories.
+Both private service candidates now use the official pinned Python 3.13
+Alpine 3.24 base and signed Alpine package upgrades. All six original
+gateway dependencies downloaded successfully with their existing hashes
+for CPython 3.13/musllinux ARM64: cffi and cryptography have native wheels
+and the remaining four dependencies have universal wheels. No package
+version, service path, port, or numeric user changed. This is a candidate
+base change, not a production migration; the separately built model worker
+and its glibc lock are untouched.
+
+The gateway uses hash-pinned pip 26.3.1 with patched vendored msgpack and
+urllib3 during build. Neither private service needs an installer at runtime,
+so both remove pip and ensurepip's bundled wheel. CI checks non-root UID/GID,
+CA trust, SQLite, imports, absence of installers, and runs existing
+synthetic feed/authorization/ownership/PDF tests inside exact candidates
+on native Linux ARM64 with no network, read-only filesystems, and temporary
+test state. App source is not overlaid, only synthetic tests and the
+hash-verified test-only PDF reader. The actual candidate build/test/scan
+must pass before any release is considered. No scan findings are suppressed.
 
 Legacy npm lockfiles were updated within their existing direct dependency
 ranges using `npm audit fix --package-lock-only --ignore-scripts` (no
@@ -46,5 +56,5 @@ ranges using `npm audit fix --package-lock-only --ignore-scripts` (no
 findings (5 moderate, 7 high), and the legacy frontend to 2 (1 low, 1
 moderate); both legacy TypeScript builds succeeded after script-free
 `npm ci`. Remaining findings need separately reviewed dependency upgrades,
-and the unfixed Debian findings still block the image check. This is
+and any remaining candidate image findings still block release. This is
 not a claim of a clean full-stack audit.
