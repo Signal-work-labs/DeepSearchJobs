@@ -65,6 +65,12 @@ jobs:
       - name: Build the candidate from tracked source
         run: |
           docker build --pull -f "deploy/private-feed/${{ matrix.dockerfile }}" -t jobs-security-candidate:local deploy/private-feed
+          docker run --rm --network none --entrypoint python jobs-security-candidate:local \
+            -c "import os, importlib.util as i, app; assert os.geteuid() != 0; assert i.find_spec('pip') is None and i.find_spec('ensurepip') is None"
+          if [ "${{ matrix.image }}" = gateway ]; then
+            docker run --rm --network none --entrypoint python jobs-security-candidate:local \
+              -c "import matcher_gateway, matcher_portal, google.auth, cryptography"
+          fi
           docker save --output "$RUNNER_TEMP/jobs-candidate.tar" jobs-security-candidate:local
       - name: Scan exact candidate archive without Docker socket or credentials
         run: |

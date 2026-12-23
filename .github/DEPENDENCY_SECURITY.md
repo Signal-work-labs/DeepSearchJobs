@@ -27,3 +27,24 @@ custom Python input/hash filenames must be checked for updater support. Review
 and regenerate hash locks when an upstream version changes, and never merge
 an update PR before the check results are reviewed. A finding must be fixed
 or the release held; do not ignore advisories just to get a passing check.
+
+## December 23 remediation
+
+Both private image bases are refreshed and digest-pinned. The gateway also
+applies available signed Debian package upgrades (including the bookworm
+util-linux and libc fixes), then installs the unchanged hash-locked app
+requirements using a hash-pinned pip 26.3.1 build. That pip release updates
+vendored msgpack and urllib3. Neither private service uses an installer at
+runtime, so both image builds uninstall pip and remove ensurepip's bundled
+wheel. Candidate smoke tests require the actual runtime to import its
+application modules as non-root and confirm those installer modules are
+absent. The scanner remains unchanged and scans the resulting real filesystem.
+
+Legacy npm lockfiles were updated within their existing direct dependency
+ranges using `npm audit fix --package-lock-only --ignore-scripts` (no
+`--force`). The root audit cleared, the legacy backend reduced to 12
+findings (5 moderate, 7 high), and the legacy frontend to 2 (1 low, 1
+moderate); both legacy TypeScript builds succeeded after script-free
+`npm ci`. Remaining findings need separately reviewed dependency upgrades,
+and the unfixed Debian findings still block the image check. This is
+not a claim of a clean full-stack audit.

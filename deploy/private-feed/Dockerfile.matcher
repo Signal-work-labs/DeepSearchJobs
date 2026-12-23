@@ -1,8 +1,21 @@
-FROM docker.io/library/python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+FROM docker.io/library/python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+# Apply available signed Debian package upgrades; unfixed advisories still
+# fail the candidate image scan.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 COPY matcher-gateway-requirements.txt .
-RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r matcher-gateway-requirements.txt
+# Use pip 26.3.1 with patched vendored msgpack/urllib3, verify the unchanged
+# hashed app dependencies, then remove build-only installers from runtime.
+RUN printf '%s\n' 'pip==26.3.1 --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb' > /tmp/build-pip.txt \
+    && python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/build-pip.txt \
+    && python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r matcher-gateway-requirements.txt \
+    && python -m pip check \
+    && python -m pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.13/ensurepip /tmp/build-pip.txt \
+    && python -c "import importlib.util as i; assert i.find_spec('pip') is None and i.find_spec('ensurepip') is None"
 COPY --chmod=0444 bounded_http.py app.py matcher_adapter.py matcher_career.py matcher_certs.py matcher_export.py matcher_gateway.py matcher_google.py matcher_listings.py matcher_portal.py matcher_pdf_sections.py matcher_pdf_layout.py matcher_queue.py matcher_upload_guard.py matcher_workflow.py ./
 USER 65532:65532
 EXPOSE 8308
