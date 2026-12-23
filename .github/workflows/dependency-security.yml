@@ -1,0 +1,74 @@
+name: Dependency security
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '32 2 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  npm-audit:
+    name: npm audit (${{ matrix.directory }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: ['.', backend, frontend]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check locked packages without installing or running lifecycle scripts
+        working-directory: ${{ matrix.directory }}
+        run: npm audit --package-lock-only --ignore-scripts --audit-level=moderate --registry=https://registry.npmjs.org/
+
+  python-audit:
+    name: Python locked audit (${{ matrix.lock }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lock:
+          - deploy/private-feed/matcher-gateway-requirements.txt
+          - deploy/private-feed/matcher_runtime/requirements-aarch64.txt
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Audit fully resolved, hashed requirements without installing app packages
+        run: |
+          python3 -m venv "$RUNNER_TEMP/jobs-audit"
+          "$RUNNER_TEMP/jobs-audit/bin/python" -m pip install --only-binary=:all: pip-audit==2.10.1
+          "$RUNNER_TEMP/jobs-audit/bin/pip-audit" --strict --no-deps --disable-pip --require-hashes -r "${{ matrix.lock }}"
+
+  private-image-audit:
+    name: Private image audit (${{ matrix.image }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: feed
+            dockerfile: Dockerfile
+          - image: gateway
+            dockerfile: Dockerfile.matcher
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build the candidate from tracked source
+        run: |
+          docker build --pull -f "deploy/private-feed/${{ matrix.dockerfile }}" -t jobs-security-candidate:local deploy/private-feed
+          docker save --output "$RUNNER_TEMP/jobs-candidate.tar" jobs-security-candidate:local
+      - name: Scan exact candidate archive without Docker socket or credentials
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/jobs-candidate.tar:/image.tar:ro" \
+            docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --input /image.tar --scanners vuln --pkg-types os,library \
+            --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed=false --timeout 15m

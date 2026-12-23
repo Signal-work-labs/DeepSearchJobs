@@ -1,0 +1,45 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "npm"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/base_worker"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/deploy/private-feed"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/deploy/private-feed/matcher_runtime"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker"
+    directories:
+      - "/backend"
+      - "/backend/db/connect"
+      - "/frontend"
+      - "/base_worker"
+      - "/worker"
+      - "/deploy/private-feed"
+      - "/deploy/private-feed/matcher_runtime"
+    schedule:
+      interval: "weekly"
