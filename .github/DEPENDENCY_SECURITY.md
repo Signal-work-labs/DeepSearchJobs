@@ -58,3 +58,28 @@ moderate); both legacy TypeScript builds succeeded after script-free
 `npm ci`. Remaining findings need separately reviewed dependency upgrades,
 and any remaining candidate image findings still block release. This is
 not a claim of a clean full-stack audit.
+
+The second remediation round upgraded the existing adm-zip, protobufjs, and
+sharp pins to 0.6.1, 7.6.6, and 0.35.6 respectively, within their immediate
+dependents' stated compatible ranges. Removed the global brace-expansion 1.x
+override so each consumer can resolve its intended major version. Updated
+i18next to the fixed 26.x line and migrated the removed `initImmediate`
+option to `initAsync` per the upstream migration guide; the patched
+i18next-http-backend 4.x is retained. Root and frontend audits now clear;
+backend has four remaining findings. Both builds and three offline synthetic
+tests passed, covering the compiled Fastify translation/ICU plugin,
+React locale rendering/fallback, and the patched ZIP, protobuf, and native
+image APIs. These checks run independently of the audit result in CI.
+
+Remaining backend blockers require compatible vendor updates rather than
+arbitrary overrides:
+
+- `@fastify/swagger-ui` latest 6.1.5 still requires `@fastify/static ^10.1.0`;
+  static 10.x requires glob ^13.0.0. The last 13.x glob and 10.x minimatch
+  releases are still reported vulnerable. Do not force a major static,
+  glob or minimatch override across that unsupported chain.
+- ExcelJS latest 4.4.0 requires unzipper ^0.10.11; its security fix is in
+  unzipper 0.12.5 outside that range. Do not downgrade ExcelJS or force
+  the vulnerable import pipeline through an unsupported transitive version.
+
+The strict backend audit is still expected to fail on those four rows.

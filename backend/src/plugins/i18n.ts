@@ -6,7 +6,7 @@ import path from "path";
 
 export default fp(async (fastify) => {
   await i18next.use(ICU).use(Backend).init({
-    initImmediate: false,
+    initAsync: false,
     fallbackLng: "en",
     preload: ["en", "fr", "it", "es", "de", "ar"],
     backend: {
