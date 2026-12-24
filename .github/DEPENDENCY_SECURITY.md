@@ -71,15 +71,26 @@ tests passed, covering the compiled Fastify translation/ICU plugin,
 React locale rendering/fallback, and the patched ZIP, protobuf, and native
 image APIs. These checks run independently of the audit result in CI.
 
-Remaining backend blockers require compatible vendor updates rather than
-arbitrary overrides:
+## December 24 remediation candidate
 
-- `@fastify/swagger-ui` latest 6.1.5 still requires `@fastify/static ^10.1.0`;
-  static 10.x requires glob ^13.0.0. The last 13.x glob and 10.x minimatch
-  releases are still reported vulnerable. Do not force a major static,
-  glob or minimatch override across that unsupported chain.
-- ExcelJS latest 4.4.0 requires unzipper ^0.10.11; its security fix is in
-  unzipper 0.12.5 outside that range. Do not downgrade ExcelJS or force
-  the vulnerable import pipeline through an unsupported transitive version.
+The remaining four audit rows were caused by two outdated upstream dependency
+ranges. Instead of downgrading ExcelJS, forcing an audit fix, or suppressing a
+finding, the candidate uses two scoped, exact npm overrides:
 
-The strict backend audit is still expected to fail on those four rows.
+- Only `@fastify/swagger-ui` resolves `@fastify/static@11.0.0`, which allows
+  patched glob 14.0.9 and minimatch 11.0.22. The direct Swagger UI and Fastify
+  dependency versions remain unchanged. The smoke registers the development
+  documentation plugin, requests its generated OpenAPI spec, page and local
+  JavaScript/CSS, and checks missing assets and CSP.
+- Only `exceljs` resolves `unzipper@0.12.5` (patched Zip Slip advisory
+  GHSA-2756-j7rr-9464). Workbook roundtrip, streaming reader, and the actual
+  compiled company CSV/XLSX upload route are exercised with fake database
+  writes and synthetic data.
+
+Both overrides are outside the immediate dependents' published ranges; they
+are intentional, narrowly scoped compatibility candidates, not a claim of
+upstream support. Remove each override when an upstream release supports the
+patched version and rerun these tests plus the unchanged strict npm audit.
+The new lockfile resolves zero npm audit findings in the backend at the time
+of the check. CI must still pass; worker image coverage remains as documented
+above. No production configuration or application data is changed.
