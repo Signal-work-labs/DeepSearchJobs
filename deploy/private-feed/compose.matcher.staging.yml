@@ -29,7 +29,9 @@ services:
     networks: [matcher-two-gateway, matcher-two-model]
 
   matcher-model:
-    image: docker.io/ollama/ollama@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
+    # Use the exact locally built, scanned Dockerfile.model candidate image ID.
+    # No vulnerable upstream runtime fallback; rollout requires separate approval.
+    image: ${MATCHER_MODEL_IMAGE:?Provide the verified patched model image}
     read_only: true
     user: "65532:65532"
     cap_drop: [ALL]

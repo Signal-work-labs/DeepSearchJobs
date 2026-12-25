@@ -14,12 +14,22 @@ registry, publish images, deploy, or access private application data.
   exact local image archives for high/critical OS and library advisories
   (including unfixed advisories). No Docker socket is passed to the scanner.
 
-The ARM Matcher worker's hash lock is audited, but its final image is not
-covered by the container check: worker context requires a separately pinned
-upstream source checkout. The original upstream worker deployment also has
-separate, incompletely locked runtime dependencies (including unpinned
+The workflow now also builds the ARM Matcher worker from the pinned public
+upstream Git commit using the tracked `prepare-worker-context` script. It
+probes the exact image's non-root private health endpoint with no network or
+persistent data, then scans an archive of that candidate. A separate job
+builds a temporary ARM64 wrapper over the pinned official Ollama runtime,
+installs the exact signed Ubuntu fixes, then exercises the real non-root
+service without network/model weights and scans the exact image archive. Both use the same strict high and
+critical threshold, including unfixed advisories.
+
+The current live workers were separately built and are not asserted identical
+to the new CI candidate. Compare their immutable image IDs and test the exact
+replacement before any deployment. The prior live Ollama runtime digest (`d7edb565…`) was verified against the old Compose pin. The ARM64 Ollama v0.40.26 vendor base uses x/net v0.64.0; the patched wrapper is a separate candidate and production is not switched. The original upstream worker deployment also
+has separate, incompletely locked runtime dependencies (including unpinned
 `hf_xet`); npm audits cover its frontend/backend but not that Python runtime.
-Those gaps must be closed before claiming full stack/image coverage.
+This workflow does not establish security of all services, model artifacts,
+or the original upstream deployment.
 
 Dependabot configuration asks GitHub for weekly dependency update PRs. This
 does not enable repository-level alerts or security updates by itself, and
@@ -94,3 +104,31 @@ patched version and rerun these tests plus the unchanged strict npm audit.
 The new lockfile resolves zero npm audit findings in the backend at the time
 of the check. CI must still pass; worker image coverage remains as documented
 above. No production configuration or application data is changed.
+
+## December 25 worker/model qualification
+
+The first worker image scan found 39 OS rows (2 critical: SQLite and zlib)
+and five high Python rows from old installer/vendor tooling; the application's
+hash lock already requires urllib3 2.8.0. The current candidate moves to
+Wolfi glibc CPython 3.13, keeps the existing fully hashed ARM64 dependency
+closure, puts the installer in a discarded build stage and verifies CA trust
+and native wheel imports. The model pin uses the official v0.40.26 ARM64
+manifest published December 24, whose source go.mod specifies x/net v0.64.0
+(fixed for the old image's Go advisories). These changes need strict scans and
+actual synthetic model/worker workflow qualification; neither image is a
+release authorization. No findings are suppressed.
+
+The v0.40.26 vendor scan cleared the original Go and glibc findings, leaving
+two high shadow-utils rows (CVE-2026-150246, `login` and `passwd`). Ubuntu
+noble-security's ARM64 package metadata lists the fixed release
+`1:4.13+dfsg1-4ubuntu3.4` for both. No newer official Ollama release was
+available at review. `matcher_runtime/Dockerfile.model` upgrades only those
+packages through the signed apt repository, verifies exact installed versions,
+and keeps the vendor executable and CMD. CI builds, probes and scans the
+wrapper, not the vulnerable vendor base. The staging Compose now requires the
+verified model image (`MATCHER_MODEL_IMAGE`) alongside the verified worker and
+gateway images. Future operator invocations using that example must supply the
+reviewed local model image ID; previously copied production configuration and
+historical pinned activation scripts are unchanged. A full inference and
+rollback rehearsal remains required before model/worker replacement. No runtime
+or scanner exception is introduced.
