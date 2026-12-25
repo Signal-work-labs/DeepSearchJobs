@@ -7,7 +7,6 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/deepsearchjobs
   IMAGE_TAG: latest
 
 jobs:
@@ -20,6 +19,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve lowercase GHCR image prefix
+        shell: bash
+        run: |
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+          printf 'IMAGE_PREFIX=%s/%s/deepsearchjobs\n' "$REGISTRY" "$owner" >> "$GITHUB_ENV"
 
       - uses: docker/login-action@v3
         with:
