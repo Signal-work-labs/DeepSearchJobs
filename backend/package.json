@@ -27,7 +27,7 @@
     "fastify": "^5.6.1",
     "fastify-plugin": "^5.1.0",
     "fastify-qs": "^5.0.0",
-    "i18next": "^25.6.0",
+    "i18next": "^26.3.4",
     "i18next-fs-backend": "^2.6.0",
     "i18next-icu": "^2.4.1",
     "papaparse": "^5.5.3",
@@ -47,11 +47,16 @@
     "typescript": "^5.9.3"
   },
   "overrides": {
-    "adm-zip": "0.6.0",
-    "brace-expansion": "1.1.18",
+    "adm-zip": "0.6.1",
     "esbuild": "0.28.2",
-    "protobufjs": "7.6.5",
-    "sharp": "0.35.3",
-    "uuid": "11.1.1"
+    "protobufjs": "7.6.6",
+    "sharp": "0.35.6",
+    "uuid": "11.1.1",
+    "@fastify/swagger-ui": {
+      "@fastify/static": "11.0.0"
+    },
+    "exceljs": {
+      "unzipper": "0.12.5"
+    }
   }
 }

@@ -1,0 +1,125 @@
+name: Dependency security
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '32 2 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  npm-audit:
+    name: npm audit (${{ matrix.directory }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: ['.', backend, frontend]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check locked packages without installing or running lifecycle scripts
+        working-directory: ${{ matrix.directory }}
+        run: npm audit --package-lock-only --ignore-scripts --audit-level=moderate --registry=https://registry.npmjs.org/
+
+  legacy-build-smoke:
+    name: Legacy build and compatibility smoke (${{ matrix.directory }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [backend, frontend]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Build and exercise updated dependencies without lifecycle scripts
+        working-directory: ${{ matrix.directory }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          npm run build
+          if [ "${{ matrix.directory }}" = backend ]; then
+            cp -R src/locales dist/src/
+            node --test ci/dependency-security-smoke.cjs
+          else
+            node --test ci/dependency-security-smoke.mjs
+          fi
+
+  python-audit:
+    name: Python locked audit (${{ matrix.lock }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lock:
+          - deploy/private-feed/matcher-gateway-requirements.txt
+          - deploy/private-feed/matcher_runtime/requirements-aarch64.txt
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Audit fully resolved, hashed requirements without installing app packages
+        run: |
+          python3 -m venv "$RUNNER_TEMP/jobs-audit"
+          "$RUNNER_TEMP/jobs-audit/bin/python" -m pip install --only-binary=:all: pip-audit==2.10.1
+          "$RUNNER_TEMP/jobs-audit/bin/pip-audit" --strict --no-deps --disable-pip --require-hashes -r "${{ matrix.lock }}"
+
+  private-image-audit:
+    name: Private image audit (${{ matrix.image }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: feed
+            dockerfile: Dockerfile
+          - image: gateway
+            dockerfile: Dockerfile.matcher
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build the candidate from tracked source
+        id: candidate
+        run: |
+          docker build --pull -f "deploy/private-feed/${{ matrix.dockerfile }}" -t jobs-security-candidate:local deploy/private-feed
+          docker run --rm --network none --entrypoint python jobs-security-candidate:local \
+            -c "import os, ssl, sqlite3, importlib.util as i, app; assert os.geteuid() == os.getegid() == 65532; assert i.find_spec('pip') is None and i.find_spec('ensurepip') is None; assert ssl.create_default_context().cert_store_stats()['x509_ca'] > 0; assert sqlite3.connect(':memory:').execute('SELECT 1').fetchone() == (1,)"
+          docker save --output "$RUNNER_TEMP/jobs-candidate.tar" jobs-security-candidate:local
+      - name: Exercise synthetic tests against exact read-only candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/jobs-tests"
+          fixture="$RUNNER_TEMP/jobs-tests"
+          if [ "${{ matrix.image }}" = gateway ]; then
+            # Only synthetic test modules and a hash-verified PDF reader are
+            # mounted into the candidate; no application source is overlaid.
+            cp deploy/private-feed/test_matcher_{portal,google,google_signature}.py "$fixture/"
+            printf '%s\n' 'pypdf==7.4.1 --hash=sha256:0704ea479dc0c794e559dfc90fa0855abf13b92dc3a8c67ceef09b77b822391a' > "$RUNNER_TEMP/jobs-test-requirements.txt"
+            python3 -m pip download --only-binary=:all: --no-deps --require-hashes -r "$RUNNER_TEMP/jobs-test-requirements.txt" -d "$RUNNER_TEMP/jobs-test-wheels"
+            python3 -m zipfile -e "$RUNNER_TEMP/jobs-test-wheels/pypdf-7.4.1-py3-none-any.whl" "$fixture"
+            tests=(test_matcher_portal test_matcher_google test_matcher_google_signature)
+          else
+            cp deploy/private-feed/test_app.py deploy/private-feed/test_bounded_http.py deploy/private-feed/test_n8n_digest.py "$fixture/"
+            tests=(test_app test_bounded_http test_n8n_digest)
+          fi
+          chmod -R a+rX "$fixture"
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
+            -v "$fixture:/ci-tests:ro" -e PYTHONPATH=/app:/ci-tests \
+            --entrypoint python jobs-security-candidate:local -m unittest -q "${tests[@]}"
+      - name: Scan exact candidate archive without Docker socket or credentials
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/jobs-candidate.tar:/image.tar:ro" \
+            docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --input /image.tar --scanners vuln --pkg-types os,library \
+            --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed=false --timeout 15m
