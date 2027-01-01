@@ -380,7 +380,7 @@ class TestPortal(unittest.TestCase):
         self.workflow.listing_loader = loader
         routes = ["/match/interview?" + urlencode({"listing": ref}) for ref in (REF, other)]
         self.assertEqual(self.req(routes[0])[0],403)
-        self.assertEqual(self.req(routes[0],1)[0],404)
+        self.assertIn(b"Not saved to your application tracker",self.req(routes[0],1)[2])
         def save(action,value):
             _, _, page = self.req("/match/career",1)
             token = self.tokens(page)[0].decode()
@@ -389,7 +389,7 @@ class TestPortal(unittest.TestCase):
                             mime="application/x-www-form-urlencoded")[0]
         self.assertEqual(save("track",REF),303)
         self.assertIn(b"No matching saved example",self.req(routes[0],1)[2])
-        self.assertEqual(self.req(routes[0],2)[0],404)
+        self.assertNotIn(b"Tracker status:",self.req(routes[0],2)[2])
         self.assertEqual(save("fact","Built Python APIs for weekly reporting"),303)
         self.assertEqual(save("track",other),303)
         first = self.req(routes[0],1)[2]
@@ -403,6 +403,34 @@ class TestPortal(unittest.TestCase):
             raise ValueError("Expired fixture listing")
         self.workflow.listing_loader=gone
         self.assertIn(b"General practice prompt",self.req(routes[0],1)[2])
+
+    def test_interview_reuses_only_same_role_owned_draft_and_preserves_filter(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer","Fixture Co.",
+            "Python APIs required. Database migrations required.", "https://example.test")
+        back="/jobs?q=Backend&page=2"
+        route="/match/interview?"+urlencode({"listing":REF,"back":back})
+        first=self.req(route,1)[2]
+        self.assertIn(b"No active r",first)
+        self.assertIn(b"Preparation checklist",first)
+        self.assertIn(b"/jobs?q=Backend&amp;page=2",first)
+        self.assertIn(b"No interview is scheduled",first)
+        loc=self.submit(1,back=back)
+        self.workflow.tick()
+        with self.workflow.lock:
+            self.workflow.drafts["matcher-one"].review["workExperience"] = [
+                {"description":["Built Python APIs for fictional widgets"]}]
+        first=self.req(route,1)[2]
+        self.assertIn(b"Built Python APIs for fictional widgets",first)
+        self.assertIn(loc.encode(),first)
+        self.assertEqual(first,self.req(route,1)[2])
+        self.assertNotIn(b"fictional widgets",self.req(route,2)[2])
+        other="/match/interview?"+urlencode({"listing":REF+"-other"})
+        self.assertNotIn(b"fictional widgets",self.req(other,1)[2])
+        self.assertNotIn(loc.encode(),self.req(other,1)[2])
+        self.assertEqual(self.req(loc,2)[0],404)
+        self.assertNotIn(b"https://evil.test",self.req("/match/interview?"+urlencode({"listing":REF,"back":"https://evil.test"}),1)[2])
+        self.workflow.listing_loader=lambda _: (_ for _ in ()).throw(ValueError("expired"))
+        self.assertEqual(self.req(other,1)[0],404)
 
     def test_career_preparation_and_private_data_controls(self):
         def save(user, action, value, **extra):

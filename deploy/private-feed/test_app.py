@@ -87,7 +87,8 @@ class TailorLinkTest(unittest.TestCase):
                "applicationLink":"https://example.test/apply","title":"Backend","companyName":"Fixture"}
         with patch.object(app,"MATCHER_LINK",True):
             self.assertIn('href="/match?listing=%2Fcompanies%2Ffixture%2Fjobs%2Fbackend-role">Tailor résumé for this job',app.row(job))
-            self.assertNotIn("/match?",app.row({**job,"guid":"https://example.test/companies/fixture/jobs/backend-role"}))
+            self.assertIn('href="/match/interview?listing=%2Fcompanies%2Ffixture%2Fjobs%2Fbackend-role&amp;back=%2Fjobs%3Fq%3DBackend%26page%3D2">Prepare for interview', app.row(job, back="/jobs?q=Backend&page=2"))
+            self.assertNotIn("/match",app.row({**job,"guid":"https://example.test/companies/fixture/jobs/backend-role"}))
             html = app.shell("AI","","mid")
             self.assertNotIn("/match/start",html)
             self.assertNotIn("<script",html)
