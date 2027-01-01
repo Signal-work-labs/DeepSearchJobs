@@ -124,14 +124,38 @@ class BrowseTests(unittest.TestCase):
         known = app.row(self.job(pubDate=now-86400, expiryDate=now+86400), now)
         self.assertIn("Himalayas feed", known)
         self.assertIn("Feed closing date ", known)
-        self.assertIn("Posted ", known)
+        self.assertIn("Source updated ", known)
+        self.assertNotIn("Posted ", known)
         self.assertIn('href="https://employer.example/jobs/1?source=himalayas"', known)
         unknown = app.row(self.job(), now)
         self.assertIn("Feed closing date not listed", unknown)
+        self.assertIn("Source update date not listed", unknown)
         conflict = app.row(self.job(pubDate=now+86400, expiryDate=now+60), now)
         self.assertIn("Feed dates disagree", conflict)
+        self.assertNotIn("Source updated ", conflict)
         self.assertNotIn("Posted ", conflict)
         self.assertEqual(app.row(self.job(expiryDate=now-1), now), "")
+
+    def test_http_feed_update_dates_and_disagreements(self):
+        now = datetime.now(timezone.utc).timestamp()
+        jobs = [self.job(title="Current listing", pubDate=now-86400, expiryDate=now+86400),
+                self.job(title="Unknown listing"), self.job(title="Conflicting listing", pubDate=now+86400, expiryDate=now+60)]
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(app, "search", return_value={"jobs":jobs,"totalCount":3}):
+                with urlopen(Request(f"http://127.0.0.1:{server.server_port}/jobs", headers={"Host":"127.0.0.1:8307"}), timeout=3) as response:
+                    html = response.read().decode()
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    self.assertEqual(html.count("Source updated "), 1)
+                    self.assertEqual(html.count("Source update date not listed"), 1)
+                    self.assertEqual(html.count("Feed dates disagree"), 1)
+                    self.assertNotIn("Posted ", html)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     def test_filtered_empty_keeps_pagination_and_does_not_infer_city(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
