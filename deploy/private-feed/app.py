@@ -149,7 +149,42 @@ def visible_job(job, now):
     expiry = feed_time(job.get("expiryDate"))
     return expiry is None or expiry > now
 
-def row(job, now=None, *, digest=False):
+def jobs_return(raw):
+    """Return only a canonical allowlisted relative Jobs search (never a redirect URL)."""
+    if not isinstance(raw, str) or len(raw)>260 or any(ord(c)<32 or c=="\\" for c in raw):
+        return "/jobs"
+    try:
+        u=urlsplit(raw)
+        if u.scheme or u.netloc or u.path!="/jobs" or u.fragment:
+            return "/jobs"
+        args=parse_qs(u.query,max_num_fields=5,keep_blank_values=True,strict_parsing=True)
+    except ValueError:
+        return "/jobs"
+    if args in ({"view":["digest"]},{"view":["discover"]}):
+        return "/jobs?"+urlencode({k:v[0] for k,v in args.items()})
+    if set(args)-{"q","experience","page","role","city"} or any(len(v)!=1 for v in args.values()):
+        return "/jobs"
+    result={}
+    for key in ("q","experience","page","role","city"):
+        if key not in args:
+            continue
+        value=args[key][0]
+        if key=="q":
+            if len(value)>80 or any(ord(c)<32 for c in value):
+                return "/jobs"
+        elif key=="experience" and value not in EXPERIENCE:
+            return "/jobs"
+        elif key=="page" and not re.fullmatch(r"(?:[1-9]|1[0-9]|20)",value):
+            return "/jobs"
+        elif key=="role" and value not in ROLE_GROUPS:
+            return "/jobs"
+        elif key=="city" and value!=UNKNOWN_CITY and city_label({"city":value}).casefold()!=value:
+            return "/jobs"
+        result[key]=value
+    target="/jobs"+("?" + urlencode(result) if result else "")
+    return target if len(target)<=260 else "/jobs"
+
+def row(job, now=None, *, digest=False, back=None):
     now = datetime.now(timezone.utc).timestamp() if now is None else now
     if not visible_job(job, now):
         return ""
@@ -179,8 +214,14 @@ def row(job, now=None, *, digest=False):
     city = city_label(job)
     city_text = f"Listed city: {escape(city)}" if city else "City not specified"
     ref = listing_ref(job.get("guid")) if MATCHER_LINK else None
-    tailor = f'<a href="/match?{escape(urlencode({"listing": ref}), quote=True)}">Tailor résumé for this job</a>' if ref else ""
-    assess = f'<a class="fit-action" href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Should I apply?</a>' if ref else ""
+    route_args={"listing":ref}
+    if back:
+        route_args["back"]=jobs_return(back)
+        if len(urlencode(route_args))>570:
+            route_args.pop("back")
+    listing_query=escape(urlencode(route_args),quote=True)
+    tailor = f'<a href="/match?{listing_query}">Tailor résumé for this job</a>' if ref else ""
+    assess = f'<a class="fit-action" href="/match/fit?{listing_query}">Should I apply?</a>' if ref else ""
     listing_label = "Himalayas listing ↗" if digest else "View listing ↗"
     salary = f'<p>{escape(job["digestSalary"])}</p>' if digest else ""
     return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p>{salary}</div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{listing_label}</a>{assess}{tailor}</div></article>'
@@ -209,7 +250,8 @@ DISCOVERY_RESOURCES = (
 
 def discovery_body():
     rows = [
-        '<p>Research companies before applying. These public directories are leads, not verified jobs, salary or India-eligibility claims. No contacts are collected and no messages are sent.</p>',
+        '<p>Research companies before applying. These public directories are leads, not verified jobs, salary or India-eligibility claims. No contacts are collected and no messages are sent.</p>'
+        '<p><a href="/jobs">Continue to India job listings for the fit check and résumé steps</a>. External resources are manual research only.</p>',
         '<section class="filter-section"><h2>Company-first checklist</h2><ol>'
         '<li>Find recent launches and funding news; check the official company site.</li>'
         '<li>Verify the role is full-time and open to India. Prefer remote, then hybrid, and product companies or funded startups.</li>'
@@ -335,7 +377,7 @@ def digest_body(snapshots, now):
                 "locationRestrictions":job["locationRestrictions"], "employmentType":job["employment"],
                 "pubDate":timestamp("sourceUpdatedAt"), "expiryDate":timestamp("listedUntil"),
                 "digestSalary":digest_salary(job["listedSalary"])}
-        out.append(row(item, now.timestamp(), digest=True))
+        out.append(row(item, now.timestamp(), digest=True, back="/jobs?view=digest"))
     note = f'<p>Selected from the Himalayas feed by the daily AI jobs workflow. Last checked {checked:%d %b %Y, %H:%M} UTC. This is a shortlist, not all jobs.</p>'
     return note + ("".join(out).strip() or "<p>No unexpired roles in this digest. Check the full Jobs feed.</p>")
 
@@ -408,7 +450,9 @@ class Handler(BaseHTTPRequestHandler):
             j for j in jobs if (not role or role_group(j.get("title")) == role)
             and (not city or (city_label(j).casefold() or UNKNOWN_CITY) == city)
         ]
-        results = "".join(row(j, now) for j in matching)
+        context = {"q":q,"page":page,"experience":experience,"role":role,"city":city}
+        back = jobs_return("/jobs?" + urlencode({k:v for k,v in context.items() if v or k=="q"}))
+        results = "".join(row(j, now, back=back) for j in matching)
         facets = facet_form(q, experience, page, role, city, cities, groups) if jobs or role or city else ""
         total = data.get("totalCount")
         next_exists = type(total) is int and total > page * 20 and page < 20
