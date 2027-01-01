@@ -422,6 +422,12 @@ class Handler(BaseHTTPRequestHandler):
                                  self.journey(ref,back,2)+'<p>It may have expired, changed eligibility, or be temporarily unavailable. '
                                  'Do not assume it is still open.</p>', 400)
             day = lambda x: datetime.fromtimestamp(x, timezone.utc).strftime("%d %b %Y") if x else "Not listed"
+            updated, expiry, checked = listing.published, listing.expires, listing.checked_at
+            conflict = updated is not None and ((checked is not None and updated > checked)
+                                                or (expiry is not None and updated >= expiry))
+            source_dates = ("Source dates disagree" if conflict else
+                            (f"Source updated {day(updated)}" if updated else "Source update date not listed")
+                            + f" · Expires {day(expiry)}")
             excerpts = []
             fit_rows = role_fit(listing, items)
             for requirement, matches in fit_rows:
@@ -433,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                 "<dl class='fit-meta'>"
                 f"<div><dt>Work type</dt><dd>{escape(listing.work_type or 'Not listed')}</dd></div>"
                 f"<div><dt>Salary</dt><dd>{escape(salary_evidence(listing, items))}</dd></div>"
-                f"<div><dt>Source dates</dt><dd>Posted {day(listing.published)} · Expires {day(listing.expires)}</dd></div>"
+                f"<div><dt>Source dates</dt><dd>{source_dates}</dd></div>"
                 f"<div><dt>Listing checked</dt><dd>{day(listing.checked_at)}</dd></div></dl>"
                 f'<p><a href="{escape(ORIGIN + ref, quote=True)}">Himalayas listing</a>. '
                 "Himalayas supplies the employer application link; employer-site freshness is not independently verified.</p>"
