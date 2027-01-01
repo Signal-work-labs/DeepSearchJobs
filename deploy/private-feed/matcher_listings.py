@@ -21,7 +21,7 @@ class Listing:
     apply_url: str
     work_type: str = ""
     salary: str = ""
-    published: int | None = None
+    published: int | None = None  # Legacy internal field: Himalayas last-updated timestamp.
     expires: int | None = None
     checked_at: int | None = None
 

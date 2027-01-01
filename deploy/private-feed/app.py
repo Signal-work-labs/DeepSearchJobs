@@ -139,9 +139,9 @@ def feed_time(raw):
     return raw if type(raw) in (int, float) and 0 < raw < MAX_DATE else None
 
 def has_date_conflict(job, now):
-    published = feed_time(job.get("pubDate"))
+    updated = feed_time(job.get("pubDate"))
     expiry = feed_time(job.get("expiryDate"))
-    return published is not None and (published > now or (expiry is not None and published >= expiry))
+    return updated is not None and (updated > now or (expiry is not None and updated >= expiry))
 
 def visible_job(job, now):
     if not explicitly_india(job) or not safe_link(job.get("applicationLink")):
@@ -164,12 +164,13 @@ def row(job, now=None, *, digest=False):
         tag for tag in raw_levels[:12] if isinstance(tag, str) and tag in PROVIDER_LEVELS
     ))
     experience_text = " / ".join(known_levels) if known_levels else "Experience not listed"
-    published = feed_time(job.get("pubDate"))
+    updated = feed_time(job.get("pubDate"))
     expiry = feed_time(job.get("expiryDate"))
     date_conflict = has_date_conflict(job, now)
-    posted = ""
-    if published is not None and not date_conflict:
-        posted = (" · Source dated " if digest else " · Posted ") + datetime.fromtimestamp(published, timezone.utc).strftime("%d %b %Y")
+    # Himalayas pubDate is last updated, not original posting date.
+    source_date = " · Source update date not listed" if updated is None else ""
+    if updated is not None and not date_conflict:
+        source_date = " · Source updated " + datetime.fromtimestamp(updated, timezone.utc).strftime("%d %b %Y")
     if date_conflict:
         status = "Feed dates disagree"
     elif expiry is None:
@@ -183,7 +184,7 @@ def row(job, now=None, *, digest=False):
     assess = f'<a class="fit-action" href="/match/fit?{escape(urlencode({"listing": ref}), quote=True)}">Should I apply?</a>' if ref else ""
     listing_label = "Himalayas listing ↗" if digest else "View listing ↗"
     salary = f'<p>{escape(job["digestSalary"])}</p>' if digest else ""
-    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p>{salary}</div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{listing_label}</a>{assess}{tailor}</div></article>'
+    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{source_date}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p>{salary}</div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{listing_label}</a>{assess}{tailor}</div></article>'
 
 # Public research directories, not verified live vacancies. No automated scraping or outreach.
 DISCOVERY_RESOURCES = (
