@@ -7,10 +7,12 @@ from http.server import BaseHTTPRequestHandler
 from bounded_http import BoundedHTTPServer
 import json
 import re
+import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from matcher_adapter import csrf_token, verify_csrf
-from matcher_career import STATUSES, role_fit, salary_evidence
+from matcher_career import (STATUSES, PRACTICE_TEXT_LIMIT, PracticeConflict,
+                            practice_prompt_id, role_fit, salary_evidence)
 from matcher_pdf_sections import source_pdf_sections
 from matcher_pdf_layout import arranged_pdf_layout
 from matcher_listings import ORIGIN, PATH
@@ -19,11 +21,18 @@ from matcher_queue import QueueFull
 from matcher_upload_guard import COMPRESSED
 
 GET = {"/match", "/match/draft", "/match/pdf", "/match/original", "/match/original-preview", "/match/pdf-preview", "/match/fit", "/match/career", "/match/career/export"}
-POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save"}
+POST = {"/match/start", "/match/approve", "/match/erase", "/match/career/save", "/match/interview/save"}
 DRAFT = re.compile(r"[0-9a-f]{32}\Z")
+PROMPT = re.compile(r"[0-9a-f]{64}\Z")
 MULTIPART = re.compile(r'multipart/form-data;\s*boundary=("?[A-Za-z0-9._-]{1,70}"?)\Z', re.IGNORECASE)
 
 STYLE = b""".practice-note{margin-bottom:.7rem}.practice-prompt q{overflow-wrap:anywhere}
+.practice-prompt{scroll-margin-top:1rem}.practice-prompt h2{margin-top:0}.practice-prompt .answer-fields{display:grid;gap:.6rem}
+.practice-prompt .answer-fields>div{min-width:0}.practice-prompt .answer-fields label{margin-top:0}
+.practice-progress{display:flex;flex-wrap:wrap;gap:.55rem 1.2rem;align-items:center;background:var(--shade);border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem}
+.practice-progress p{margin:0}.practice-progress progress{width:100%;max-width:16rem;height:.8rem;accent-color:var(--accent)}
+.practice-prompt .status{font-weight:650;color:var(--accent);margin-bottom:.3rem}.practice-archive dd{margin:0 0 .65rem;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(min-width:75rem){.practice-prompt .answer-fields{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .pdf-review{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:.75rem;align-items:start}
 .pdf-review section{margin:0}.pdf-review h2{margin-top:0}.pdf-review blockquote{margin:.4rem 0 .7rem;overflow-wrap:anywhere}.pdf-review ul{list-style:none;padding:0}
 .template-choice{margin:1rem 0}.template-choice summary{cursor:pointer;padding:.7rem 0;min-height:44px;font-weight:650}
@@ -157,7 +166,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid form.")
         size, ctype = int(sizes[0]), types[0]
         upload = route == "/match/start"
-        if not 0 < size <= (COMPRESSED + 8192 if upload else 2048):
+        practice = route == "/match/interview/save"
+        if not 0 < size <= (COMPRESSED + 8192 if upload else 18_000 if practice else 2048):
             raise ValueError("The upload is too large.")
         if upload:
             if not MULTIPART.fullmatch(ctype):
@@ -194,13 +204,22 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Invalid upload field.")
                     fields[key] = value.decode("utf-8")
         else:
-            pairs = parse_qs(data.decode("ascii"), strict_parsing=True, max_num_fields=4 if route == "/match/career/save" else 2)
+            pairs = parse_qs(data.decode("ascii"), strict_parsing=True,
+                             max_num_fields=10 if practice else 4 if route == "/match/career/save" else 2,
+                             keep_blank_values=practice, errors="strict")
             if any(len(v) != 1 for v in pairs.values()):
                 raise ValueError("Invalid form.")
             fields = {k: v[0] for k, v in pairs.items()}
         allowed = ({"csrf", "listing", "document", "kind"}, {"csrf", "listing", "document", "kind", "back"}) if upload else ({"csrf", "draft"},)
         if route == "/match/career/save":
             allowed = ({"csrf", "action", "value"}, {"csrf", "action", "value", "id"}, {"csrf", "action", "value", "back"})
+        if practice:
+            base = {"csrf", "listing", "back", "prompt", "revision", "operation"}
+            allowed = (base, base | {"situation", "contribution", "outcome", "stage"})
+            if fields.get("operation") == "save" and set(fields) != allowed[1]:
+                raise ValueError("Missing practice answer fields.")
+            if fields.get("operation") == "delete" and set(fields) != allowed[0]:
+                raise ValueError("Invalid practice deletion.")
         if set(fields) not in allowed:
             raise ValueError("Invalid form fields.")
         if not verify_csrf(fields["csrf"], self.server.secret, self.identity.key, route, self.identity.session):
@@ -352,21 +371,123 @@ class Handler(BaseHTTPRequestHandler):
             original_link + "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) +
             '<p>' + self.interview_link(draft["listing_ref"],draft.get("return_to")) + '</p>' + erase)
 
-    def interview(self, ref, back, items, flow):
+    def practice_context(self, ref, items, flow, records):
         saved = next(((title, status) for _, kind, value, status in items if kind == "track"
                       for title, _, path in [value.rpartition(" · ")] if path == ref), None)
         try:
             listing = flow.listing_loader(ref)
         except (ValueError, OSError, LookupError):
             listing = None
-        # A verified role can be prepared without creating a tracker record.
-        # When the listing has disappeared, only the owner's existing saved role
-        # may supply context, and no stale requirements are assumed.
-        if listing is None and saved is None:
+        # A previously saved practice answer alone is sufficient to reopen one's own
+        # notes after a listing expires; never present archived requirements as current.
+        role = listing.title + " · " + listing.company if listing else (
+            saved[0] if saved else records[0]["role"] if records else None)
+        questions = {}
+        if listing and role:
+            for requirement, matches in role_fit(listing, items)[:4]:
+                questions[practice_prompt_id(ref, role, requirement)] = (requirement, matches)
+        if role and not questions:
+            questions[practice_prompt_id(ref, role, "")] = ("", [])
+        return listing, saved, role, questions
+
+    def practice_delete_form(self, ref, back, record):
+        return self.form("/match/interview/save", "Delete answer", fields={
+            "listing": ref, "back": back, "prompt": record["prompt"],
+            "revision": record["revision"], "operation": "delete"}, subtle=True)
+
+    def practice_editor(self, ref, back, prompt, record):
+        if self.server.career is None:
+            return '<p class="muted">Practice storage is unavailable. You can still rehearse aloud.</p>'
+        values = record or {}
+        missing = [label for key, label in (("situation", "situation"), ("contribution", "your contribution"),
+                   ("outcome", "the result and supporting evidence")) if not values.get(key)]
+        feedback = ("Next: add " + ", ".join(missing) + "." if missing else
+                    "All three sections are filled in. Check that each claim is accurate, then practise aloud.")
+        state = values.get("stage", "Draft")
+        controls = []
+        for key, label, hint in (
+            ("situation", "Situation", "What problem, constraint or goal?"),
+            ("contribution", "My contribution", "What did you personally do and why?"),
+            ("outcome", "Result and evidence", "What changed and how can you support it?"),
+        ):
+            ident = f"{key}-{prompt}"
+            controls.append(f'<div><label for="{ident}">{label}</label><p class="muted">{hint}</p>'
+                            f'<textarea id="{ident}" name="{key}" rows="4" maxlength="{PRACTICE_TEXT_LIMIT}">'
+                            f'{escape(values.get(key, ""))}</textarea></div>')
+        stage_id = "stage-" + prompt
+        status_dropdown = (f'<div><label for="{stage_id}">My practice status</label>'
+                     f'<select id="{stage_id}" name="stage"><option value="Draft"'
+                     + (' selected' if state == "Draft" else '') + '>Draft / needs another try</option>'
+                     + '<option value="Rehearsed"' + (' selected' if state == "Rehearsed" else '')
+                     + '>I checked my facts and rehearsed aloud</option></select></div>')
+        form = self.form("/match/interview/save", "Save practice answer", fields={
+            "listing": ref, "back": back, "prompt": prompt, "revision": values.get("revision", "new"),
+            "operation": "save"}, inner='<div class="answer-fields">' + "".join(controls) + '</div>' + status_dropdown)
+        return (f'<p class="status">{"Saved · " + escape(state) if record else "Not answered yet"}</p>'
+                f'<p class="next">{escape(feedback)} Your status is self-assessed, not a score.</p>' + form +
+                ('<details><summary>Delete saved answer</summary>' + self.practice_delete_form(ref, back, record)
+                 + '</details>' if record else ''))
+
+    def archived_practice(self, ref, back, records):
+        if not records:
+            return ""
+        cards = []
+        for row in records:
+            quote = ('<p><strong>Previous listing wording:</strong> <q>' + escape(row["requirement"]) + '</q></p>'
+                     if row["requirement"] else '<p>General practice prompt</p>')
+            fields = "".join(f'<dt><strong>{label}</strong></dt><dd>{escape(row[key]) or "Not recorded"}</dd>'
+                             for key, label in (("situation", "Situation"), ("contribution", "My contribution"),
+                                                ("outcome", "Result and evidence")))
+            cards.append(f'<section class="practice-archive" id="prompt-{row["prompt"]}">'
+                         f'<h3>{escape(row["role"])}</h3>{quote}<p class="muted">{escape(row["stage"])} · Saved earlier</p>'
+                         f'<dl>{fields}</dl><details><summary>Delete saved answer</summary>'
+                         + self.practice_delete_form(ref, back, row) + '</details></section>')
+        return ('<h2>Earlier practice answers</h2><p>These prompts are no longer current. Your notes remain available; '
+                'they are not used as current listing evidence or counted in your current progress.</p>' + "".join(cards))
+
+    def interview_save(self, query, flow, bank):
+        if self.command != "POST" or query:
+            raise LookupError("Not found.")
+        fields = self.read_form("/match/interview/save")
+        ref, prompt, revision = fields["listing"], fields["prompt"], fields["revision"]
+        back = jobs_return(fields["back"])
+        if not PATH.fullmatch(ref) or not PROMPT.fullmatch(prompt) or (
+                revision != "new" and not DRAFT.fullmatch(revision)):
+            raise ValueError("Invalid practice answer.")
+        link = self.listing_link("/match/interview", ref, back)
+        account = self.identity.key
+        try:
+            if fields["operation"] == "delete":
+                remaining = bank.delete_practice(account, ref, prompt, revision)
+                # The last answer might have been the only way to reopen an expired role.
+                return self.respond(303, b"", location=link if remaining else "/match/career#practice")
+            if fields["operation"] != "save":
+                raise ValueError("Invalid practice action.")
+            items, records = bank.edit(account, "list", ""), bank.practices(account, ref)
+            _, _, role, questions = self.practice_context(ref, items, flow, records)
+            if not role or prompt not in questions:
+                raise PracticeConflict()
+            bank.save_practice(account, ref, prompt, role, questions[prompt][0], revision,
+                               fields["situation"], fields["contribution"], fields["outcome"], fields["stage"])
+        except PracticeConflict:
+            return self.page("Practice changed",
+                             '<p>Your answer was not changed. The listing or saved answer may have changed in another tab. '
+                             f'<a href="{escape(link, quote=True)}">Reopen practice</a> before saving again.</p>', 409)
+        except ValueError as exc:
+            return self.page("Check your practice answer",
+                             f'<p>{escape(str(exc))}</p><p>Use your browser Back button to revise the form, or '
+                             f'<a href="{escape(link, quote=True)}">reopen practice</a>.</p>', 400)
+        return self.respond(303, b"", location=link + "#prompt-" + prompt)
+
+    def interview(self, ref, back, items, flow):
+        bank = self.server.career
+        records = bank.practices(self.identity.key, ref) if bank else []
+        listing, saved, role, questions = self.practice_context(ref, items, flow, records)
+        if role is None:
             return self.page("Role could not be verified",
                              '<p>Choose an available role from India jobs; no interview is assumed.</p>'
                              f'<p><a href="{escape(back,quote=True)}">Back to jobs</a></p>', 404)
-        context = escape(listing.title + " · " + listing.company if listing else saved[0])
+        context = escape(role)
         evidence = []
         resumé_link = ""
         ident = flow.current(self.identity)
@@ -397,23 +518,38 @@ class Handler(BaseHTTPRequestHandler):
         draft_facts = [(None,"fact",value,"") for value in evidence]
         draft_matches = dict(role_fit(listing, draft_facts)) if listing else {}
         prompts = []
-        for i, (requirement, matched) in enumerate(role_fit(listing, items)[:4] if listing else (), 1):
-            fact = (f'<p><strong>Saved example to check:</strong> {escape(matched[0])}</p>'
-                    if matched else '<p>No matching saved example. That does not mean you lack the experience.</p>')
-            candidate = draft_matches.get(requirement, [])
-            if candidate:
-                fact += (f'<p><strong>Résumé draft wording to verify:</strong> {escape(candidate[0])}. '
-                         'Use it only if supported by your original experience.</p>')
-            prompts.append(f'<section class="practice-prompt"><h2>Practice prompt {i}</h2>'
-                           f'<p><strong>From the listing:</strong> <q>{escape(requirement)}</q></p>'
-                           '<p>What have you done that relates to this requirement? Explain the situation, '
-                           'your own action, and the result you can support.</p>' + fact + '</section>')
-        if not prompts:
-            reason = ("The listing could not be rechecked. No role requirements have been assumed."
-                      if listing is None else "The listing did not provide a clear requirement to quote.")
-            prompts.append(f'<section class="practice-prompt"><h2>General practice prompt</h2><p>{reason}</p>'
-                           '<p>Describe a relevant project: what problem did you own, what did you do, '
-                           'and how do you know it worked?</p></section>')
+        answers = {row["prompt"]: row for row in records}
+        current = {prompt: answers[prompt] for prompt in questions if prompt in answers}
+        rehearsed = sum(row["stage"] == "Rehearsed" for row in current.values())
+        progress = (f'<section class="practice-progress" aria-label="Practice progress"><p><strong>'
+                    f'{len(current)} of {len(questions)} saved · {rehearsed} rehearsed</strong></p>'
+                    f'<progress aria-label="Saved prompts" value="{len(current)}" max="{len(questions)}">'
+                    f'{len(current)} of {len(questions)}</progress><p class="muted">Your own marks, not an assessment.</p></section>'
+                    if bank else "")
+        if bank:
+            next_prompt = next((prompt for prompt in questions if current.get(prompt, {}).get("stage") != "Rehearsed"), None)
+            if next_prompt:
+                progress += f'<p><a class="button" href="#prompt-{next_prompt}">Continue practice</a></p>'
+        for i, (prompt, (requirement, matched)) in enumerate(questions.items(), 1):
+            if requirement:
+                fact = (f'<p><strong>Saved example to check:</strong> {escape(matched[0])}</p>'
+                        if matched else '<p>No matching saved example. That does not mean you lack the experience.</p>')
+                candidate = draft_matches.get(requirement, [])
+                if candidate:
+                    fact += (f'<p><strong>Résumé draft wording to verify:</strong> {escape(candidate[0])}. '
+                             'Use it only if supported by your original experience.</p>')
+                question = (f'<h2>Practice prompt {i}</h2><p><strong>From the listing:</strong> <q>{escape(requirement)}</q></p>'
+                            '<p>What have you done that relates to this requirement? Explain the situation, '
+                            'your own action, and the result you can support.</p>' + fact)
+            else:
+                reason = ("The listing could not be rechecked. No role requirements have been assumed."
+                          if listing is None else "The listing did not provide a clear requirement to quote.")
+                question = (f'<h2>General practice prompt</h2><p>{reason}</p>'
+                            '<p>Describe a relevant project: what problem did you own, what did you do, '
+                            'and how do you know it worked?</p>')
+            prompts.append(f'<section class="practice-prompt" id="prompt-{prompt}" tabindex="-1">' + question
+                           + self.practice_editor(ref, back, prompt, current.get(prompt)) + '</section>')
+        archive = self.archived_practice(ref, back, [row for row in records if row["prompt"] not in questions])
         tracker = ("Tracker status: " + escape(saved[1]) if saved else
                    "Not saved to your application tracker. You can practise without saving.")
         resume = (resumé_link + ' · The draft is temporary and remains private.' if resumé_link else
@@ -421,7 +557,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.page("Prepare for interview",
             f'<p class="practice-note"><strong>{context}</strong></p>'
             f'<p class="muted">{tracker}<br>{resume}</p>'
-            '<p>Optional practice before or after applying. No interview is scheduled or assumed, and no answer is recorded or scored.</p>'
+            '<p>Optional practice before or after applying. No interview is scheduled or assumed. '
+            'Only answers you explicitly save stay in your private career workspace. No answer is sent to a model or employer. '
+            'Leave out customer names, secrets and private employer information.</p>'
             f'<div class="actions">{links} <a href="/match/career#tracker">Application tracker</a></div>'
             '<section aria-label="Preparation checklist"><h2>Before the conversation</h2>'
             '<ol><li>Read the role and company context; confirm what is still open.</li>'
@@ -429,7 +567,8 @@ class Handler(BaseHTTPRequestHandler):
             '<li>Prepare your questions about role scope, team expectations, India payroll and compensation.</li>'
             '<li>Rehearse a short introduction, then revise using only evidence you can support.</li></ol></section>'
             '<h2>Practice with role requirements</h2><p>Questions are based on listing text and local wording matches, not an assessment.</p>'
-            + "".join(prompts) + '<p><a href="/match/career#accomplishments">Add an accomplishment</a></p>')
+            + progress + "".join(prompts) + archive + '<p><a href="/match/career#accomplishments">Add an accomplishment</a></p>',
+            workspace=True)
 
     def career(self, route, query, flow):
         bank = self.server.career
@@ -438,6 +577,8 @@ class Handler(BaseHTTPRequestHandler):
                              '<p>Private storage is not configured. You can still <a href="/jobs">browse jobs</a> '
                              'and tailor your résumé.</p>', 503)
         account = self.identity.key
+        if route == "/match/interview/save":
+            return self.interview_save(query, flow, bank)
         if route == "/match/career/save":
             if self.command != "POST" or query:
                 raise LookupError("Not found.")
@@ -464,6 +605,9 @@ class Handler(BaseHTTPRequestHandler):
             if query:
                 raise LookupError("Not found.")
             records = [{"kind": kind, "value": value, "status": status} for _,kind,value,status in items]
+            records.extend({"kind": "practice", "value": {k: row[k] for k in (
+                "listing", "role", "requirement", "situation", "contribution", "outcome")}, "status": row["stage"]}
+                for row in bank.practices(account))
             return self.respond(200, json.dumps(records, ensure_ascii=False), "application/json", download="career-workspace.json")
         if route == "/match/interview":
             ref, back = self.selected_query(query)
@@ -533,6 +677,17 @@ class Handler(BaseHTTPRequestHandler):
         if query:
             raise LookupError("Not found.")
         facts, tracker = [], []
+        practice_groups = {}
+        for row in bank.practices(account):
+            practice_groups.setdefault(row["listing"], []).append(row)
+        practice_cards = []
+        for ref, rows in practice_groups.items():
+            completed = sum(row["stage"] == "Rehearsed" for row in rows)
+            link = self.listing_link("/match/interview", ref, "/jobs")
+            practice_cards.append(f'<section><h3>{escape(rows[0]["role"])}</h3>'
+                                  f'<p>{len(rows)} saved {"answer" if len(rows) == 1 else "answers"} · {completed} marked rehearsed '
+                                  '(includes earlier prompts)</p>'
+                                  f'<a class="button" href="{escape(link,quote=True)}">Resume practice</a></section>')
         for ident, kind, value, status in items:
             remove = self.form("/match/career/save", "Delete", fields={"action":"remove", "value":ident}, subtle=True)
             if kind == "salary":
@@ -571,10 +726,12 @@ class Handler(BaseHTTPRequestHandler):
                          '<p class="muted">Private to this Google account until you delete it. '
                          'Leave out customer names, secrets and private employer information.</p>'
                          '<div class="jump"><a href="#tracker">Applications</a><a href="#accomplishments">Accomplishment bank</a>'
-                         '<a href="#preferences">Preferences and data</a></div><div class="workspace-grid">'
+                         '<a href="#practice">Interview practice</a><a href="#preferences">Preferences and data</a></div><div class="workspace-grid">'
                          '<div><h2 id="tracker" class="anchor">My application tracker</h2>'
                          + ("".join(tracker) or '<div class="empty"><p>Save a role from its fit check to track it and prepare for its interview.</p>'
                             '<a href="/jobs">Browse India jobs</a></div>')
+                         + '<h2 id="practice" class="anchor">My interview practice</h2>' + ("".join(practice_cards) or
+                             '<div class="empty"><p>Save an answer from any role’s Prepare for interview page to resume it here.</p></div>')
                          + '</div><div><h2 id="accomplishments" class="anchor">Accomplishment bank</h2>'
                          '<p class="muted">Keep reusable examples you can back up. To practise for a specific role, choose Prepare for interview from its saved card.</p>'
                          + form + "".join(facts) + '</div></div>'
@@ -599,7 +756,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.page("Google access confirmed",
                     "<p>Your account can reach Resume Matcher. Uploads are not enabled.</p>")
             flow = self.server.workflow
-            if route in {"/match/fit", "/match/interview", "/match/career", "/match/career/save", "/match/career/export"}:
+            if route in {"/match/fit", "/match/interview", "/match/interview/save", "/match/career", "/match/career/save", "/match/career/export"}:
                 return self.career(route, url.query, flow)
             if self.command == "GET":
                 if route not in GET:
@@ -675,6 +832,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.page("Private access only", "<p>Sign in with an allowed Google account.</p>", 403)
         except LookupError:
             return self.page("Not found", "<p>This draft is not available.</p>", 404)
+        except sqlite3.Error:
+            return self.page("Private workspace temporarily unavailable",
+                              '<p>Try again shortly or <a href="/jobs">return to jobs</a>. Reopen the workspace before resubmitting.</p>', 503)
         except QueueFull:
             return self.page("Matcher is busy", '<p><a href="/match">Return to your draft</a> and try again shortly.</p>', 409)
         except (ValueError, OSError, KeyError, TypeError):
