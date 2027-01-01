@@ -1,5 +1,7 @@
 """Private, local career planning based on published text and user-entered facts."""
 from contextlib import closing
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +11,41 @@ import sqlite3
 
 LIMIT = 30
 STATUSES = {"Considering", "Preparing", "Applied", "Interviewing", "Closed"}
+PRACTICE_LIMIT = 120
+PRACTICE_ROLE_LIMIT = 30
+PRACTICE_TEXT_LIMIT = 400
+PRACTICE_STATES = {"Draft", "Rehearsed"}
+
+
+class PracticeConflict(Exception):
+    """A stale tab must not overwrite or delete newer private notes."""
+
+
+def practice_prompt_id(ref, role, requirement):
+    # Bind an answer to the exact published excerpt (or general prompt) and role.
+    # Never trust client-supplied prompt wording or reuse an index across edits.
+    return sha256(json.dumps([ref, role, requirement], ensure_ascii=False).encode()).hexdigest()
+
+
+def _career_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS private_career (
+        account TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT '', PRIMARY KEY(account,id))""")
+
+
+def _practice_rows(db, account):
+    # Keep answers in the existing owner-partitioned table. The old gateway's
+    # export, clear-all and account deletion still cover these records on rollback.
+    return [{**json.loads(value), "prompt": ident, "stage": status} for ident, value, status
+            in db.execute("SELECT id,value,status FROM private_career WHERE account=? AND kind='practice'"
+                          " ORDER BY rowid DESC", (account,)).fetchall()]
+
+
+def _practice_text(value):
+    if not isinstance(value, str) or len(value) > PRACTICE_TEXT_LIMIT or any(
+            ord(c) < 32 and c not in "\n\r\t" for c in value):
+        raise ValueError("Enter at most 400 characters in each field.")
+    return value.strip()
 
 
 class CareerWorkspace:
@@ -39,11 +76,9 @@ class CareerWorkspace:
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.execute("PRAGMA secure_delete = ON")
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""CREATE TABLE IF NOT EXISTS private_career (
-                account TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT '', PRIMARY KEY(account,id))""")
+            _career_schema(db)
             if action == "remove":
-                db.execute("DELETE FROM private_career WHERE account=? AND id=?", (account, value))
+                db.execute("DELETE FROM private_career WHERE account=? AND id=? AND kind!='practice'", (account, value))
             elif action == "clear":
                 if value != "CLEAR":
                     raise ValueError("Type CLEAR to delete your career data.")
@@ -83,8 +118,58 @@ class CareerWorkspace:
                            (account, token_hex(16), action, value, status))
             elif action != "list":
                 raise ValueError("Unknown career action")
-            return db.execute("SELECT id,kind,value,status FROM private_career WHERE account=? ORDER BY rowid DESC",
+            return db.execute("SELECT id,kind,value,status FROM private_career WHERE account=? AND kind!='practice' ORDER BY rowid DESC",
                               (account,)).fetchall()
+
+    def practices(self, account, ref=None):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            _career_schema(db)
+            return [row for row in _practice_rows(db, account) if ref is None or row["listing"] == ref]
+
+    def save_practice(self, account, ref, prompt, role, requirement, revision,
+                      situation, contribution, outcome, stage):
+        if prompt != practice_prompt_id(ref, role, requirement):
+            raise ValueError("The prompt changed. Reopen the role.")
+        situation, contribution, outcome = map(_practice_text, (situation, contribution, outcome))
+        if not any((situation, contribution, outcome)):
+            raise ValueError("Write at least one part of your answer.")
+        if stage not in PRACTICE_STATES or (stage == "Rehearsed" and not all(
+                (situation, contribution, outcome))):
+            raise ValueError("Complete the three parts before marking your answer rehearsed.")
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("PRAGMA secure_delete = ON")
+            db.execute("BEGIN IMMEDIATE")
+            _career_schema(db)
+            records = _practice_rows(db, account)
+            previous = next((row for row in records if row["prompt"] == prompt and row["listing"] == ref), None)
+            if (previous["revision"] if previous else "new") != revision:
+                raise PracticeConflict()
+            record = json.dumps({"listing": ref, "role": role, "requirement": requirement,
+                "situation": situation, "contribution": contribution, "outcome": outcome,
+                "revision": token_hex(16)}, ensure_ascii=False, separators=(",", ":"))
+            if previous is None:
+                if len(records) >= PRACTICE_LIMIT:
+                    raise ValueError("Delete an old practice answer before adding another.")
+                roles = {row["listing"] for row in records}
+                if ref not in roles and len(roles) >= PRACTICE_ROLE_LIMIT:
+                    raise ValueError("Delete old role practice answers before adding another role.")
+                db.execute("INSERT INTO private_career VALUES(?,?,?,?,?)",
+                           (account, prompt, "practice", record, stage))
+            else:
+                db.execute("UPDATE private_career SET value=?, status=? WHERE account=? AND id=? AND kind='practice'",
+                           (record, stage, account, prompt))
+
+    def delete_practice(self, account, ref, prompt, revision):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("PRAGMA secure_delete = ON")
+            db.execute("BEGIN IMMEDIATE")
+            _career_schema(db)
+            records = _practice_rows(db, account)
+            previous = next((row for row in records if row["prompt"] == prompt and row["listing"] == ref), None)
+            if previous is None or previous["revision"] != revision:
+                raise PracticeConflict()
+            db.execute("DELETE FROM private_career WHERE account=? AND id=? AND kind='practice'", (account, prompt))
+            return any(row["listing"] == ref and row["prompt"] != prompt for row in records)
 
 
 def role_fit(listing, evidence):

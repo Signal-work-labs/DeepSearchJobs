@@ -178,8 +178,26 @@ volume, partitioned by verified Google subject. Career notes persist until
 deleted (unlike transient résumé drafts). Export or delete them from the
 workspace; an operator should align backup retention with this disclosure
 before rollout. Interview prompts ask about saved facts without inventing
-answers. Nothing is sent to a model, employer or external tracker. Existing
-PDF and résumé flows are unchanged.
+answers. The role's **Prepare for interview** view lets users explicitly save
+a situation, personal contribution, and result/evidence for each prompt, then
+self-mark a complete answer as rehearsed. The deterministic guidance describes
+missing fields only, and does not grade truth, quality, or hiring readiness.
+Saved answers can be resumed from **Career workspace → Interview practice**
+without adding the job to the application tracker. If the role expires or
+requirements change, previous answers remain private, clearly archived and
+deletable, not current listing evidence. An expired unsaved role with no
+saved answer still cannot be opened. Answer changes and deletion require the
+current revision, rejecting stale-tab overwrites. Limits: 400 characters per
+field, 120 saved answers and 30 roles per account.
+
+Answers are stored only on explicit Save in the same private career database,
+not in temporary résumé drafts, browser local storage, worker files, or
+a new service. The public listing is rechecked by its existing identifier
+when saving; answer text is never attached to that request. Nothing is sent
+to a model, employer or external tracker. Existing PDF and résumé flows are
+unchanged. Export includes interview answers; deleting a single saved answer
+or clearing career data removes the applicable active rows. The existing
+backup-retention disclosure applies.
 
 ### Persistent career data on the gateway
 Do not convert the gateway's temporary `/state` mount into a volume. It holds
@@ -204,3 +222,18 @@ Only the gateway can read the database, with no published port or new access
 for workers. Before running backups, explicitly decide the retention window;
 the app's clear action removes that user's rows from the active database,
 not from previously created filesystem backups.
+
+### Interview practice storage and rollback
+
+The existing SQLite table, mount, owner key, and state contract remain the
+same. Practice answers use a new bounded `kind=practice` record in
+`private_career`, with the exact prompt hash as its ID, structured JSON value
+and user-chosen status. No schema or mount migration occurs. The prior
+gateway's same-account export and clear-all queries continue to include
+these rows; it may display the new record kind as a generic tracker entry,
+so the practice-specific resume/edit view is only available on the new
+gateway. Do not discard the career volume to roll back. Preserve the
+consistent database backup, test owner-scoped export and clear on a
+disposable copy, and roll forward to restore the structured practice view.
+The paired release guard and verified zero-active-draft maintenance
+requirements are unchanged.

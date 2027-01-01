@@ -1,14 +1,19 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import email.message
 from hashlib import sha256
+from html import unescape
 import json
 from http.client import HTTPConnection
 from io import BytesIO
 from pathlib import Path
 import re
+import sqlite3
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 from zipfile import ZipFile
 
@@ -431,6 +436,173 @@ class TestPortal(unittest.TestCase):
         self.assertNotIn(b"https://evil.test",self.req("/match/interview?"+urlencode({"listing":REF,"back":"https://evil.test"}),1)[2])
         self.workflow.listing_loader=lambda _: (_ for _ in ()).throw(ValueError("expired"))
         self.assertEqual(self.req(other,1)[0],404)
+
+    def practice_fields(self, page, operation="save", index=0):
+        forms = re.findall(rb'<form action="/match/interview/save"[^>]*>(.*?)</form>', page, re.S)
+        fields = [{k.decode(): unescape(v.decode()) for k, v in re.findall(
+            rb'<input type="hidden" name="([^"]+)" value="([^"]*)">', form)} for form in forms]
+        return [f for f in fields if f.get("operation") == operation][index]
+
+    def post_practice(self, user, fields, **changes):
+        return self.req("/match/interview/save", user, method="POST", data=urlencode({**fields, **changes}),
+                        mime="application/x-www-form-urlencoded")
+
+    def test_practice_answers_private_progress_and_manual_review(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs required. Database migrations required.", "https://example.test")
+        back = "/jobs?q=Backend&page=2&city=bengaluru"
+        route = "/match/interview?" + urlencode({"listing": REF, "back": back})
+        first = self.req(route, 1)[2]
+        self.assertIn(b"0 of 2 saved", first)
+        fields = self.practice_fields(first)
+        draft = {"situation": "Fixture <script>challenge</script>", "contribution": "", "outcome": "",
+                 "stage": "Draft"}
+        status, location, _ = self.post_practice(1, fields, **draft)
+        self.assertEqual(status, 303)
+        self.assertEqual(location, route + "#prompt-" + fields["prompt"])
+        current = self.req(route, 1)[2]
+        self.assertIn(b"1 of 2 saved", current)
+        self.assertIn(b"&lt;script&gt;challenge&lt;/script&gt;", current)
+        self.assertNotIn(b"<script>challenge", current)
+        self.assertIn(b"Next: add your contribution, the result and supporting evidence.", current)
+        self.assertNotIn(b"Fixture &lt;script", self.req(route, 2)[2])
+        own = self.practice_fields(current)
+        other = self.practice_fields(self.req(route, 2)[2])
+        forged = self.post_practice(2, other, **{**draft, "revision": own["revision"]})
+        self.assertEqual(forged[0], 409)
+        old_tab = self.post_practice(1, fields, **{**draft, "situation": "Stale overwrite"})
+        self.assertEqual(old_tab[0], 409)
+        self.assertEqual(self.post_practice(1, own, **{**draft, "stage": "Rehearsed"})[0], 400)
+        finished = {**draft, "contribution": "Implemented idempotent writes", "outcome": "Fixture tests",
+                    "stage": "Rehearsed"}
+        self.assertEqual(self.post_practice(1, own, **finished)[0], 303)
+        current = self.req(route, 1)[2]
+        self.assertIn("1 of 2 saved · 1 rehearsed".encode(), current)
+        self.assertIn(b"All three sections are filled in", current)
+        self.assertIn(b"not a score", current)
+        self.assertIn(b"Resume practice", self.req("/match/career", 1)[2])
+        self.assertNotIn(b"Resume practice", self.req("/match/career", 2)[2])
+        records = json.loads(self.req("/match/career/export", 1)[2])
+        self.assertEqual(records, [{"kind": "practice", "status": "Rehearsed", "value": {
+            "listing": REF, "role": "Backend developer · Fixture Co.", "requirement": "Python APIs required.",
+            "situation": finished["situation"], "contribution": finished["contribution"], "outcome": finished["outcome"]}}])
+        self.assertEqual(json.loads(self.req("/match/career/export", 2)[2]), [])
+        self.assertEqual(self.post_practice(1, own, **finished)[0], 409)
+        self.assertEqual(self.post_practice(2, other, **{**draft, "listing": REF + "-other"})[0], 409)
+        self.assertEqual(self.req(route, 1)[0], 200)
+        self.assertEqual(self.req(route)[0], 403)
+
+    def test_practice_changed_and_expired_role_preserves_only_own_archived_notes(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs required.", "https://example.test")
+        route = "/match/interview?" + urlencode({"listing": REF})
+        draft = {"situation": "First unique example", "contribution": "", "outcome": "", "stage": "Draft"}
+        fields = self.practice_fields(self.req(route, 1)[2])
+        self.assertEqual(self.post_practice(1, fields, **draft)[0], 303)
+        prior = self.practice_fields(self.req(route, 1)[2])
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Kubernetes deployments required.", "https://example.test")
+        current = self.req(route, 1)[2]
+        self.assertIn(b"Earlier practice answers", current)
+        self.assertIn(b"Previous listing wording", current)
+        self.assertIn(b"First unique example", current)
+        self.assertIn(b"0 of 1 saved", current)
+        self.assertNotEqual(prior["prompt"], self.practice_fields(current)["prompt"])
+        self.assertEqual(self.post_practice(1, prior, **draft)[0], 409)
+        self.workflow.listing_loader = lambda _: (_ for _ in ()).throw(ValueError("expired fixture"))
+        current = self.req(route, 1)[2]
+        self.assertIn(b"General practice prompt", current)
+        self.assertIn(b"First unique example", current)
+        self.assertEqual(self.req(route, 2)[0], 404)
+        deletion = self.practice_fields(current, "delete")
+        self.assertEqual(self.post_practice(1, {**deletion, "revision": "0"*32})[0], 409)
+        self.assertEqual(self.post_practice(1, deletion)[0], 303)
+        self.assertEqual(self.req(route, 1)[0], 404)
+        self.assertEqual(json.loads(self.req("/match/career/export", 1)[2]), [])
+
+    def test_practice_validation_limits_and_delete_all(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs required. Database migrations required.", "https://example.test")
+        route = "/match/interview?" + urlencode({"listing": REF})
+        first, second = [self.practice_fields(self.req(route, 1)[2], index=i) for i in (0,1)]
+        blank = {"situation": "", "contribution": "", "outcome": "", "stage": "Draft"}
+        self.assertEqual(self.post_practice(1, first, **blank)[0], 400)
+        draft = {**blank,"situation":"Private Unicode example 💡"}
+        self.assertEqual(self.post_practice(1, first, **{**draft,"situation":"x"*401})[0],400)
+        self.assertEqual(self.post_practice(1, first, **{**draft,"situation":"bad\x00text"})[0],400)
+        self.assertEqual(self.post_practice(1, first, **{**draft,"stage":"Approved by employer"})[0],400)
+        self.assertEqual(self.post_practice(1, first, **{**draft,"csrf":"invalid"})[0],403)
+        self.assertEqual(self.post_practice(2, first, **draft)[0],403)
+        self.assertEqual(self.post_practice(1, first, **{**draft,"prompt":"0"*64})[0],409)
+        self.assertEqual(self.post_practice(1, first, **{**draft,"extra":"field"})[0],400)
+        with patch("matcher_career.PRACTICE_LIMIT", 1):
+            self.assertEqual(self.post_practice(1, first, **draft)[0],303)
+            self.assertEqual(self.post_practice(1, second, **draft)[0],400)
+            other = self.practice_fields(self.req(route, 2)[2])
+            self.assertEqual(self.post_practice(2, other, **{**draft,"situation":"Other account"})[0],303)
+        # Reopening the same file preserves owner data, and clear deletes only caller's notes.
+        self.portal.career = CareerWorkspace.open_private(self.career_dir / "career.sqlite")
+        self.assertIn("Private Unicode example 💡".encode(), self.req(route, 1)[2])
+        page = self.req("/match/career", 1)[2]
+        token = re.search(rb'<form action="/match/career/save"[^>]*><input type="hidden" name="csrf" value="([^"]+)"', page)[1].decode()
+        self.assertEqual(self.req("/match/career/save", 1, method="POST", data=urlencode(
+            {"action":"clear","value":"CLEAR","csrf":token}), mime="application/x-www-form-urlencoded")[0],303)
+        self.assertEqual(json.loads(self.req("/match/career/export", 1)[2]),[])
+        self.assertIn(b"Other account", self.req(route, 2)[2])
+        self.portal.career = None
+        self.assertIn(b"Practice storage is unavailable", self.req(route, 1)[2])
+        self.assertNotIn(b'Save practice answer', self.req(route, 1)[2])
+        self.assertEqual(self.post_practice(1, first, **draft)[0],503)
+
+    def test_practice_concurrent_save_and_legacy_career_storage_compatibility(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs required.", "https://example.test")
+        route = "/match/interview?" + urlencode({"listing": REF})
+        fields = self.practice_fields(self.req(route, 1)[2])
+        draft = {"contribution": "My work", "outcome": "Verified fixture", "stage": "Rehearsed"}
+        def submit(situation):
+            return self.post_practice(1, fields, **draft, situation=situation)[0]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(submit, ("one first tab", "one second tab")), [303, 409])
+        current = self.req(route, 1)[2]
+        self.assertIn("1 of 1 saved · 1 rehearsed".encode(), current)
+        other = self.practice_fields(self.req(route, 2)[2])
+        self.assertEqual(self.post_practice(2, other, **draft, situation="other account")[0], 303)
+        own = self.practice_fields(current)
+        # Generic tracker/fact removal cannot bypass practice's revision check.
+        token = self.tokens(self.req("/match/career", 1)[2])[0].decode()
+        self.assertEqual(self.req("/match/career/save", 1, method="POST", data=urlencode(
+            {"action": "remove", "value": own["prompt"], "csrf": token}),
+            mime="application/x-www-form-urlencoded")[0], 303)
+        self.assertIn(b"1 of 1 saved", self.req(route, 1)[2])
+        # The previous version exported and deleted all same-account rows in this
+        # unchanged SQLite table. Its owner-scoped data controls still cover notes.
+        with closing(sqlite3.connect(self.career_dir / "career.sqlite")) as db, db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(), [("private_career",)])
+            account = "https://accounts.google.com|one"
+            old_export = db.execute("SELECT id,kind,value,status FROM private_career WHERE account=? ORDER BY rowid DESC",
+                                    (account,)).fetchall()
+            self.assertEqual(len(old_export), 1)
+            self.assertEqual(old_export[0][1], "practice")
+            self.assertEqual(json.loads(old_export[0][2])["outcome"], "Verified fixture")
+            db.execute("PRAGMA secure_delete = ON")
+            db.execute("DELETE FROM private_career WHERE account=?", (account,))
+        self.assertIn(b"0 of 1 saved", self.req(route, 1)[2])
+        self.assertIn(b"other account", self.req(route, 2)[2])
+
+    def test_practice_role_limit_bounds_account_not_other_users(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs required.", "https://example.test")
+        route = "/match/interview?" + urlencode({"listing": REF})
+        other_role = "/match/interview?" + urlencode({"listing": REF+"-other"})
+        answer = {"situation":"Private fixture", "contribution":"", "outcome":"", "stage":"Draft"}
+        with patch("matcher_career.PRACTICE_ROLE_LIMIT", 1):
+            first = self.practice_fields(self.req(route, 1)[2])
+            second = self.practice_fields(self.req(other_role, 1)[2])
+            self.assertEqual(self.post_practice(1, first, **answer)[0],303)
+            self.assertEqual(self.post_practice(1, second, **answer)[0],400)
+            other = self.practice_fields(self.req(other_role, 2)[2])
+            self.assertEqual(self.post_practice(2, other, **answer)[0],303)
 
     def test_career_preparation_and_private_data_controls(self):
         def save(user, action, value, **extra):
