@@ -222,9 +222,10 @@ def row(job, now=None, *, digest=False, back=None):
     listing_query=escape(urlencode(route_args),quote=True)
     tailor = f'<a href="/match?{listing_query}">Tailor résumé for this job</a>' if ref else ""
     assess = f'<a class="fit-action" href="/match/fit?{listing_query}">Should I apply?</a>' if ref else ""
+    interview = f'<a href="/match/interview?{listing_query}">Prepare for interview</a>' if ref else ""
     listing_label = "Himalayas listing ↗" if digest else "View listing ↗"
     salary = f'<p>{escape(job["digestSalary"])}</p>' if digest else ""
-    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p>{salary}</div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{listing_label}</a>{assess}{tailor}</div></article>'
+    return f'<article><div><h2>{title}</h2><p>{company} · {kind}{posted}</p><p>{loc} · {city_text} · {experience_text}</p><p class="source-line"><span>Himalayas feed</span> · {status}</p>{salary}</div><div class="actions"><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{listing_label}</a>{assess}{tailor}{interview}</div></article>'
 
 # Public research directories, not verified live vacancies. No automated scraping or outreach.
 DISCOVERY_RESOURCES = (

@@ -124,6 +124,9 @@ class Handler(BaseHTTPRequestHandler):
             items.append(f'<li{current}>{index}. {label}</li>')
         return f'<ol class="journey" aria-label="Application steps">{"".join(items)}</ol>'
 
+    def interview_link(self, ref, back):
+        return f'<a href="{escape(self.listing_link("/match/interview",ref,back),quote=True)}">Prepare for interview</a>'
+
     def selected_query(self, query):
         args=parse_qs(query,strict_parsing=True,max_num_fields=2)
         if set(args) not in ({"listing"},{"listing","back"}) or any(len(v)!=1 for v in args.values()):
@@ -242,7 +245,9 @@ class Handler(BaseHTTPRequestHandler):
                          f'<div class="pdf-review">{original}{suggestions}</div>' +
                          '<p class="muted">Nothing has been submitted.</p>' + template +
                          f'<p><a href="{escape(listing.apply_url, quote=True)}" target="_blank" rel="noopener noreferrer">'
-                         'Open employer application ↗</a></p>' + erase)
+                         'Open employer application ↗</a></p><p>' +
+                         self.interview_link(draft["listing_ref"],draft.get("return_to")) +
+                         ' — optional practice, whether or not you have applied.</p>' + erase)
 
     def draft_ui(self, ident, draft):
         link = "/match/draft?draft=" + ident
@@ -283,7 +288,9 @@ class Handler(BaseHTTPRequestHandler):
                 f'<div class="actions"><a class="button" href="/match/pdf?draft={ident}">Download tailored PDF</a>'
                 + tailored_link +
                 f'<a href="{escape(listing.apply_url, quote=True)}" target="_blank" rel="noopener noreferrer">Open employer application ↗</a></div>'
-                + "<p class='muted'>Review the downloaded PDF before applying. Nothing was submitted.</p>" + original_link + erase)
+                + "<p class='muted'>Review the downloaded PDF before applying. Nothing was submitted.</p>"
+                + '<p>' + self.interview_link(draft["listing_ref"],draft.get("return_to"))
+                + ' — optional practice, whether or not you have applied.</p>' + original_link + erase)
         review = draft["review"]
         info = review.get("personalInfo", {})
         sections = [f'<section><h2>{escape(info.get("name", ""))}</h2>']
@@ -342,25 +349,61 @@ class Handler(BaseHTTPRequestHandler):
             '<section aria-label="Tailored PDF preview"><h2>Tailored PDF preview</h2><p>' + tailored_link +
             '</p><p class="muted">Opens in a new tab. If the PDF does not open on this device, use the text review below. '
             'The separate download button appears after you approve. Nothing has been submitted.</p></section>' +
-            original_link + "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) + erase)
+            original_link + "".join(sections) + self.form("/match/approve","Approve draft",fields={"draft": ident}) +
+            '<p>' + self.interview_link(draft["listing_ref"],draft.get("return_to")) + '</p>' + erase)
 
-    def interview(self, ref, items, flow):
-        if not PATH.fullmatch(ref):
-            raise LookupError("Not found.")
-        saved = next((title for _, kind, value, _ in items if kind == "track"
+    def interview(self, ref, back, items, flow):
+        saved = next(((title, status) for _, kind, value, status in items if kind == "track"
                       for title, _, path in [value.rpartition(" · ")] if path == ref), None)
-        if not saved:
-            return self.page("Save the role before preparing",
-                             '<p>Open the fit check from India jobs and save the role. Then choose Prepare for interview in your tracker.</p>'
-                             '<p><a href="/match/career#tracker">Back to saved roles</a></p>', 404)
         try:
             listing = flow.listing_loader(ref)
         except (ValueError, OSError, LookupError):
             listing = None
+        # A verified role can be prepared without creating a tracker record.
+        # When the listing has disappeared, only the owner's existing saved role
+        # may supply context, and no stale requirements are assumed.
+        if listing is None and saved is None:
+            return self.page("Role could not be verified",
+                             '<p>Choose an available role from India jobs; no interview is assumed.</p>'
+                             f'<p><a href="{escape(back,quote=True)}">Back to jobs</a></p>', 404)
+        context = escape(listing.title + " · " + listing.company if listing else saved[0])
+        evidence = []
+        resumé_link = ""
+        ident = flow.current(self.identity)
+        if ident:
+            try:
+                draft = flow.inspect(self.identity, ident)
+            except LookupError:
+                draft = None
+            if draft and draft["listing_ref"] == ref:
+                if back == "/jobs":
+                    back = jobs_return(draft.get("return_to"))
+                resumé_link = f'<a href="/match/draft?draft={ident}">Return to your résumé draft</a>'
+                if draft["state"] in {"review","approved"}:
+                    review = draft.get("review") or {}
+                    if draft.get("has_original_pdf"):
+                        evidence = next((lines for title, lines in source_pdf_sections(review) or []
+                                         if title == "Relevant wording"), [])
+                    else:
+                        # Only role-related draft descriptions, not contact fields or model scores.
+                        for key in ("workExperience", "personalProjects"):
+                            for entry in review.get(key) or []:
+                                if isinstance(entry, dict):
+                                    value = entry.get("description") or []
+                                    evidence.extend([value] if isinstance(value,str) else value)
+        links = (f'<a href="{escape(self.listing_link("/match/fit",ref,back),quote=True)}">Back to fit</a> '
+                 f'<a href="{escape(back,quote=True)}">Back to jobs</a>')
+        evidence = [v[:380] for v in evidence if isinstance(v,str) and v.strip()][:30]
+        draft_facts = [(None,"fact",value,"") for value in evidence]
+        draft_matches = dict(role_fit(listing, draft_facts)) if listing else {}
         prompts = []
         for i, (requirement, matched) in enumerate(role_fit(listing, items)[:4] if listing else (), 1):
             fact = (f'<p><strong>Saved example to check:</strong> {escape(matched[0])}</p>'
                     if matched else '<p>No matching saved example. That does not mean you lack the experience.</p>')
+            candidate = draft_matches.get(requirement, [])
+            if candidate:
+                fact += (f'<p><strong>Résumé draft wording to verify:</strong> {escape(candidate[0])}. '
+                         'Use it only if supported by your original experience.</p>')
             prompts.append(f'<section class="practice-prompt"><h2>Practice prompt {i}</h2>'
                            f'<p><strong>From the listing:</strong> <q>{escape(requirement)}</q></p>'
                            '<p>What have you done that relates to this requirement? Explain the situation, '
@@ -371,15 +414,26 @@ class Handler(BaseHTTPRequestHandler):
             prompts.append(f'<section class="practice-prompt"><h2>General practice prompt</h2><p>{reason}</p>'
                            '<p>Describe a relevant project: what problem did you own, what did you do, '
                            'and how do you know it worked?</p></section>')
+        tracker = ("Tracker status: " + escape(saved[1]) if saved else
+                   "Not saved to your application tracker. You can practise without saving.")
+        resume = (resumé_link + ' · The draft is temporary and remains private.' if resumé_link else
+                  'No active résumé draft for this role. You can practise with saved facts or prepare a résumé from the fit check.')
         return self.page("Prepare for interview",
-            f'<p class="practice-note"><strong>{escape(saved)}</strong></p>'
-            '<p>Choose a prompt and answer aloud using a real example. This page does not record or score your answers.</p>'
-            '<div class="actions"><a href="/match/career#tracker">Back to saved roles</a>'
-            '<a href="/match/career#accomplishments">Add an accomplishment</a></div>' + "".join(prompts))
+            f'<p class="practice-note"><strong>{context}</strong></p>'
+            f'<p class="muted">{tracker}<br>{resume}</p>'
+            '<p>Optional practice before or after applying. No interview is scheduled or assumed, and no answer is recorded or scored.</p>'
+            f'<div class="actions">{links} <a href="/match/career#tracker">Application tracker</a></div>'
+            '<section aria-label="Preparation checklist"><h2>Before the conversation</h2>'
+            '<ol><li>Read the role and company context; confirm what is still open.</li>'
+            '<li>Choose two real examples and explain your contribution, trade-offs and outcome.</li>'
+            '<li>Prepare your questions about role scope, team expectations, India payroll and compensation.</li>'
+            '<li>Rehearse a short introduction, then revise using only evidence you can support.</li></ol></section>'
+            '<h2>Practice with role requirements</h2><p>Questions are based on listing text and local wording matches, not an assessment.</p>'
+            + "".join(prompts) + '<p><a href="/match/career#accomplishments">Add an accomplishment</a></p>')
 
     def career(self, route, query, flow):
         bank = self.server.career
-        if bank is None and route != "/match/fit":
+        if bank is None and route not in {"/match/fit","/match/interview"}:
             return self.page("Career workspace not available yet",
                              '<p>Private storage is not configured. You can still <a href="/jobs">browse jobs</a> '
                              'and tailor your résumé.</p>', 503)
@@ -412,7 +466,8 @@ class Handler(BaseHTTPRequestHandler):
             records = [{"kind": kind, "value": value, "status": status} for _,kind,value,status in items]
             return self.respond(200, json.dumps(records, ensure_ascii=False), "application/json", download="career-workspace.json")
         if route == "/match/interview":
-            return self.interview(self.only_query(query, "listing"), items, flow)
+            ref, back = self.selected_query(query)
+            return self.interview(ref, back, items, flow)
         if route == "/match/fit":
             ref, back = self.selected_query(query)
             try:
@@ -466,7 +521,7 @@ class Handler(BaseHTTPRequestHandler):
             decision_card = ('<section class="fit-decision" aria-label="Fit decision"><h2>Before you apply</h2>'
                     + f'<p>{escape(decision)}</p>{quick_evidence}<div class="actions">'
                     + f'<a class="button" href="{escape(self.listing_link("/match",ref,back),quote=True)}">Tailor résumé for this job</a> '
-                    + tracker_link
+                    + tracker_link + self.interview_link(ref,back)
                     + f'<a href="{escape(listing.apply_url, quote=True)}" rel="noopener noreferrer">Employer source</a></div></section>')
             return self.page("Should I apply? · " + listing.title, self.journey(ref,back,2)+f'<p class="muted">{escape(listing.company)}</p>' + decision_card + details)
         if query:
