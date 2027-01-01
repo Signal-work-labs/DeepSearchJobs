@@ -207,7 +207,40 @@ DISCOVERY_RESOURCES = (
     )),
 )
 
-def discovery_body():
+def employer_check_body(board=None):
+    # Import only in feed discovery, not the separate matcher gateway image.
+    from employer_verify import approved_boards, check
+    allowed = approved_boards(os.environ.get("JOBS_APPROVED_ASHBY_BOARDS", ""))
+    parts = ['<section class="filter-section"><h2>Check approved employer boards</h2>'
+             '<p>Check current public listings on a board approved by your operator. '
+             'No résumé, contact details or applications are sent.</p>']
+    if not allowed:
+        return "".join(parts) + '<p>No employer boards have been approved yet.</p></section>'
+    parts.append('<form method="post" action="/jobs/employer-check">'
+                 '<label for="board">Approved Ashby board</label><select id="board" name="board">'
+                 + "".join(f'<option value="{escape(v)}">{escape(v)}</option>' for v in allowed)
+                 + '</select><button type="submit">Check current listings</button></form>')
+    if board is not None:
+        try:
+            observed, jobs, truncated = check(board,allowed)
+        except (OSError, ValueError, RecursionError):
+            parts.append('<p role="status">Board check could not be completed. Try again later.</p>')
+        else:
+            parts.append(f'<p>Board {escape(board)} checked {observed:%d %b %Y, %H:%M} UTC. '
+                         'Only listings with explicit India country, remote work and full-time fields are shown. '
+                         'This is a point-in-time observation, not an employer guarantee.</p>')
+            for item in jobs:
+                date = escape(item["published"] or "Not supplied or invalid")
+                parts.append(f'<article><div><h3>{escape(item["title"])}</h3><p>India · Remote · Full-time (source fields)</p>'
+                             f'<p>Source published: {date} · Salary and experience not verified</p></div>'
+                             f'<div class="actions"><a href="{escape(item["url"],quote=True)}" target="_blank" rel="noopener noreferrer">Official listing ↗</a></div></article>')
+            if not jobs:
+                parts.append('<p>No listings met the strict evidence criteria on this check.</p>')
+            if truncated:
+                parts.append('<p>Showing the first 40 matching listings.</p>')
+    return "".join(parts) + "</section>"
+
+def discovery_body(board=None):
     rows = [
         '<p>Research companies before applying. These public directories are leads, not verified jobs, salary or India-eligibility claims. No contacts are collected and no messages are sent.</p>',
         '<section class="filter-section"><h2>Company-first checklist</h2><ol>'
@@ -218,6 +251,7 @@ def discovery_body():
         '<li>Track the reply, interview feedback and follow-up in your career workspace.</li>'
         '</ol></section>',
     ]
+    rows.append(employer_check_body(board))
     for group, items in DISCOVERY_RESOURCES:
         rows.append(f'<section><h2 class="page-heading">{escape(group)}</h2>')
         for name, url, description in items:
@@ -359,6 +393,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
+    def do_POST(self):
+        if self.headers.get("Host") not in HOSTS:
+            return self.send_body(403, b"Private loopback access only", "text/plain")
+        if self.path != "/jobs/employer-check":
+            return self.send_error(501)
+        if self.headers.get("Sec-Fetch-Site") != "same-origin":
+            return self.send_body(403, b"Same-origin board check required", "text/plain")
+        if self.headers.get("Content-Type") != "application/x-www-form-urlencoded":
+            return self.send_body(415, b"Unsupported form", "text/plain")
+        raw_length = self.headers.get("Content-Length", "")
+        if not re.fullmatch(r"[0-9]{1,3}",raw_length) or not 1 <= int(raw_length) <= 128:
+            return self.send_body(400, b"Invalid form", "text/plain")
+        try:
+            args = parse_qs(self.rfile.read(int(raw_length)).decode("ascii"), max_num_fields=1, strict_parsing=True)
+        except (ValueError, OSError):
+            return self.send_body(400, b"Invalid form", "text/plain")
+        if set(args) != {"board"} or len(args["board"]) != 1:
+            return self.send_body(400, b"Invalid form", "text/plain")
+        snapshots = getattr(self.server,"snapshots",None)
+        return self.send_body(200,shell("",discovery_body(args["board"][0]),digest_enabled=snapshots is not None,discovery_page=True).encode())
+
     def do_GET(self):
         if self.headers.get("Host") not in HOSTS:
             return self.send_body(403, b"Private loopback access only", "text/plain")
