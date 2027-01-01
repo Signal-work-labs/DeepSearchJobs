@@ -33,6 +33,7 @@ class Draft:
     original_pdf: bytes | None = None
     kind: str = 'docx'
     listing_ref: str | None = None
+    return_to: str = "/jobs"
     listing: Listing | None = None
     source: str | None = None
     job: str | None = None
@@ -79,7 +80,7 @@ class MatcherWorkflow:
             raise LookupError("Draft not found")
         return draft
 
-    def submit(self, identity, document, listing, *, kind="docx"):
+    def submit(self, identity, document, listing, *, kind="docx", return_to="/jobs"):
         document = check_resume_upload(document, kind)
         if identity.slot not in SLOTS:
             raise PermissionError("Matcher access denied")
@@ -88,7 +89,7 @@ class MatcherWorkflow:
                 raise QueueFull("Finish or delete your current draft first.")
             draft = Draft(identity.key, identity.slot, token_hex(16), self.clock() + self.ttl,
                           document=document, original_pdf=document if kind == 'pdf' else None,
-                          kind=kind, listing_ref=listing)
+                          kind=kind, listing_ref=listing, return_to=return_to)
             self.queue.enqueue(identity.key, "preview", draft.id)
             self.drafts[draft.slot] = draft
             self.wake.set()
@@ -117,7 +118,7 @@ class MatcherWorkflow:
             draft = self._owned(identity, ident)
             self._invalidate_changed_approval(draft)
             return {"id": draft.id, "state": draft.state, "review": deepcopy(draft.review),
-                    "listing": draft.listing, "listing_ref": draft.listing_ref, "expires": int(draft.expires),
+                    "listing": draft.listing, "listing_ref": draft.listing_ref, "return_to": draft.return_to, "expires": int(draft.expires),
                     "has_original_pdf": draft.original_pdf is not None,
                     "original_pdf_ref": sha256(draft.original_pdf).hexdigest()[:12] if draft.original_pdf is not None else None}
 

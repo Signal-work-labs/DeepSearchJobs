@@ -125,8 +125,8 @@ class TestPortal(unittest.TestCase):
     def tokens(self, html):
         return re.findall(b'name="csrf" value="([^"]+)"',html)
 
-    def submit(self, user, *, kind="docx", ref=REF, document=None):
-        view = {"listing":ref}
+    def submit(self, user, *, kind="docx", ref=REF, document=None, back=None):
+        view = {"listing":ref, **({"back":back} if back else {})}
         status, _, html = self.req("/match?" + urlencode(view),user)
         self.assertEqual(status,200)
         csrf, = self.tokens(html)
@@ -143,6 +143,40 @@ class TestPortal(unittest.TestCase):
 
     def post(self, route, user, token, draft):
         return self.req(route,user,method="POST",data=urlencode({"csrf":token.decode(),"draft":draft}),mime="application/x-www-form-urlencoded")
+
+    def test_context_preserved_from_filtered_search_through_draft_and_export(self):
+        back="/jobs?q=AI+Engineer&experience=mid&page=2&role=ai&city=bengaluru"
+        query=urlencode({"listing":REF,"back":back})
+        status,_,fit=self.req("/match/fit?"+query,1)
+        self.assertEqual(status,200)
+        self.assertIn(b'aria-label="Application steps"',fit)
+        self.assertIn(b'aria-current="step">2. Review fit',fit)
+        self.assertIn(back.replace("&","&amp;").encode(),fit)
+        draft=self.submit(1,back=back)
+        _,_,queued=self.req(draft,1)
+        self.assertIn(b'aria-current="step">3. Prepare',queued)
+        self.workflow.tick()
+        _,_,review=self.req(draft,1)
+        self.assertIn(b'aria-current="step">4. Review',review)
+        self.assertIn(back.replace("&","&amp;").encode(),review)
+        approve,erase=self.tokens(review)
+        ident=draft.split("=")[1]
+        self.assertEqual(self.post("/match/approve",1,approve,ident)[0],303)
+        self.workflow.tick()
+        _,_,approved=self.req(draft,1)
+        self.assertIn(b'aria-current="step">5. Apply manually',approved)
+        self.assertIn(b"Nothing was submitted",approved)
+        self.assertIn(back.replace("&","&amp;").encode(),approved)
+        self.assertEqual(self.req(draft.replace("/draft","/pdf"),1,disposition="attachment")[0],200)
+        self.assertEqual(self.req(draft,2)[0],404)
+        self.assertEqual(self.req(draft.replace("/draft","/pdf"),2)[0],404)
+
+    def test_forged_return_url_not_rendered_or_redirected(self):
+        for bad in ("https://evil.example","//evil.example/jobs","/jobs?next=https://evil.example","/jobs#external","/match/pdf"):
+            status,_,page=self.req("/match/fit?"+urlencode({"listing":REF,"back":bad}),1)
+            self.assertEqual(status,200)
+            self.assertNotIn(b"evil.example",page)
+            self.assertIn(b'href="/jobs">Find jobs',page)
 
     def test_real_http_upload_review_approval_pdf_and_isolation(self):
         self.assertEqual(self.req("/match")[0],403)
