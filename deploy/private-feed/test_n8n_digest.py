@@ -87,6 +87,18 @@ class DigestTests(unittest.TestCase):
             self.assertEqual(self.push(snapshot(fake,at=NOW+timedelta(minutes=1))),400)
         self.assertEqual(self.store.read()["jobs"][0]["sourceLink"],SOURCE)
 
+    def test_missing_update_date_and_conflicting_digest_chronology(self):
+        self.assertEqual(self.push(snapshot(listing(sourceUpdatedAt=None))),204)
+        with patch.object(app, "datetime", wraps=datetime) as dt:
+            dt.now.return_value=NOW
+            dt.fromisoformat.side_effect=datetime.fromisoformat
+            status, cache, html = self.req(self.feed,"/jobs?view=digest")
+        self.assertEqual((status,cache),(200,"no-store"))
+        self.assertIn(b"Source update date not listed",html)
+        self.assertNotIn(b"Posted ",html)
+        self.assertEqual(self.push(snapshot(listing(sourceUpdatedAt="2026-12-22T07:00:00Z"),at=NOW+timedelta(minutes=1))),400)
+        self.assertIsNone(self.store.read()["jobs"][0]["sourceUpdatedAt"])
+
     def test_view_is_separate_and_only_shows_unexpired_rows(self):
         with patch.object(app, "MATCHER_LINK", True):
             self.assertIn(b"No digest has arrived", self.req(self.feed,"/jobs?view=digest")[2])
@@ -100,7 +112,8 @@ class DigestTests(unittest.TestCase):
             self.assertIn(b"&lt;fixture&gt;",html)
             self.assertNotIn(b"Expired fixture",html)
             self.assertIn(b"Salary not listed",html)
-            self.assertIn(b"Source dated",html)
+            self.assertIn(b"Source updated",html)
+            self.assertNotIn(b"Posted ",html)
             self.assertIn(SOURCE.encode(),html)
             self.assertIn(b"/match/fit?listing=",html)
             self.assertIn(b"/match?listing=",html)
