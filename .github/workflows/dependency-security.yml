@@ -109,8 +109,8 @@ jobs:
             python3 -m zipfile -e "$RUNNER_TEMP/jobs-test-wheels/pypdf-7.4.1-py3-none-any.whl" "$fixture"
             tests=(test_matcher_portal test_matcher_google test_matcher_google_signature)
           else
-            cp deploy/private-feed/test_app.py deploy/private-feed/test_bounded_http.py deploy/private-feed/test_n8n_digest.py "$fixture/"
-            tests=(test_app test_bounded_http test_n8n_digest)
+            cp deploy/private-feed/test_app.py deploy/private-feed/test_bounded_http.py deploy/private-feed/test_n8n_digest.py deploy/private-feed/test_employer_verify.py "$fixture/"
+            tests=(test_app test_bounded_http test_n8n_digest test_employer_verify)
           fi
           chmod -R a+rX "$fixture"
           docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \

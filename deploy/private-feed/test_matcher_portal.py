@@ -451,6 +451,8 @@ class TestPortal(unittest.TestCase):
         self.assertIn(b"Saved facts to check: Designed Python APIs", fit)
         self.assertIn(b"Overlaps your", fit)
         self.assertIn(b"India eligibility confirmed", fit)
+        self.assertIn(b"Source updated 01 Jan 1970", fit)
+        self.assertNotIn(b"Posted ", fit)
         self.assertNotIn(b"Designed Python APIs", self.req("/match/fit?" + urlencode({"listing":REF}), 2)[2])
         self.assertEqual(save(1, "track", REF)[0], 303)
         raw = self.req("/match/career/export", 1)[2]
@@ -471,9 +473,21 @@ class TestPortal(unittest.TestCase):
         status, _, fit = self.req("/match/fit?" + urlencode({"listing":REF}), 1)
         self.assertEqual(status, 200)
         self.assertIn(b"Unknown for comparison", fit)
+        self.assertIn(b"Source update date not listed", fit)
+        self.assertNotIn(b"Posted ", fit)
         self.assertIn(b"No matching saved fact", fit)
         self.assertNotIn(b"No fit", fit)
 
+
+    def test_career_conflicting_source_update_date_not_presented_as_fresh(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs experience required.", "https://example.test",
+            "Full time", "", 1200, 2600, 1100)
+        status, _, fit = self.req("/match/fit?" + urlencode({"listing": REF}), 1)
+        self.assertEqual(status, 200)
+        self.assertIn(b"Source dates disagree", fit)
+        self.assertNotIn(b"Source updated ", fit)
+        self.assertNotIn(b"Posted ", fit)
 
     def test_career_unverified_listing_is_not_called_open(self):
         def unavailable(_):

@@ -52,3 +52,5 @@ the last successful snapshot does not make it a live source.
   in disposable environments, then deploy only with approval. After release,
   confirm authorized Jobs navigation at `/jobs?view=digest`; signed-out users
   must still receive no data, exactly as with Jobs.
+
+Himalayas `pubDate` / digest `sourceUpdatedAt` is the source's last-updated timestamp, not the employer's original posting date ([provider data dictionary](https://himalayas.app/docs/data-dictionary)). The UI labels it Source updated; missing or contradictory dates are not presented as posting dates.
