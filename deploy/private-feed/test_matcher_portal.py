@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import date, timedelta
 import email.message
 from hashlib import sha256
 from html import unescape
@@ -19,7 +20,7 @@ from zipfile import ZipFile
 
 from pypdf import PdfReader
 from matcher_google import GoogleBoundary
-from matcher_career import CareerWorkspace
+from matcher_career import CareerWorkspace, practice_next
 from matcher_export import resume_pdf
 from matcher_listings import Listing
 from matcher_portal import Portal
@@ -79,6 +80,11 @@ class TestPortal(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.now = 1000
+        self.study_day = date(2027, 1, 2)
+        for name in ("matcher_career.practice_today", "matcher_portal.practice_today"):
+            clock = patch(name, side_effect=lambda: self.study_day)
+            clock.start()
+            self.addCleanup(clock.stop)
         def verify(token, audience):
             ident = TOKENS[token]
             return {"iss": "https://accounts.google.com", "sub": ident, "aud": audience,
@@ -485,7 +491,10 @@ class TestPortal(unittest.TestCase):
         records = json.loads(self.req("/match/career/export", 1)[2])
         self.assertEqual(records, [{"kind": "practice", "status": "Rehearsed", "value": {
             "listing": REF, "role": "Backend developer · Fixture Co.", "requirement": "Python APIs required.",
-            "situation": finished["situation"], "contribution": finished["contribution"], "outcome": finished["outcome"]}}])
+            "situation": finished["situation"], "contribution": finished["contribution"], "outcome": finished["outcome"],
+            "study": {"history": [{"date":"2027-01-02","event":"Draft saved"},
+                                  {"date":"2027-01-02","event":"Rehearsed"}],
+                      "interval": 0, "due":"2027-01-03"}}}])
         self.assertEqual(json.loads(self.req("/match/career/export", 2)[2]), [])
         self.assertEqual(self.post_practice(1, own, **finished)[0], 409)
         self.assertEqual(self.post_practice(2, other, **{**draft, "listing": REF + "-other"})[0], 409)
@@ -589,6 +598,127 @@ class TestPortal(unittest.TestCase):
             db.execute("DELETE FROM private_career WHERE account=?", (account,))
         self.assertIn(b"0 of 1 saved", self.req(route, 1)[2])
         self.assertIn(b"other account", self.req(route, 2)[2])
+
+    def test_next_practice_prioritizes_current_prompt_and_oldest_review(self):
+        current = {
+            "first": {"stage":"Rehearsed","study":{"due":"2027-01-02"}},
+            "second": {"stage":"Rehearsed","study":{"due":"2027-01-01"}},
+            "draft": {"stage":"Draft"},
+            "archived": {"stage":"Rehearsed","study":{"due":"2026-12-31"}},
+        }
+        today = date(2027,1,2)
+        self.assertEqual(practice_next(["first","second","draft","new"],current,today)[0],"new")
+        self.assertEqual(practice_next(["first","second","draft"],current,today)[0],"draft")
+        self.assertEqual(practice_next(["first","second"],current,today)[0],"second")
+        self.assertEqual(practice_next(["first"],current,date(2027,1,1)),(None,None))
+
+    def test_study_due_schedule_explicit_private_review_and_reset(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs required. Database migrations required.", "https://example.test")
+        route = "/match/interview?" + urlencode({"listing": REF, "back": "/jobs?q=Backend&page=2"})
+        answer = {"situation": "Synthetic example", "contribution": "Owned regression tests",
+                  "outcome": "Verified fixture", "stage": "Rehearsed"}
+
+        def page(user=1):
+            return self.req(route, user)[2]
+
+        def review_fields():
+            return self.practice_fields(page(), operation="review")
+
+        def exported():
+            return json.loads(self.req("/match/career/export", 1)[2])[0]["value"]
+
+        first = self.practice_fields(page())
+        self.assertIn(b"2 unanswered", page())
+        self.assertIn(b"Start an unanswered prompt", page())
+        self.assertEqual(self.post_practice(1, first, **answer)[0], 303)
+        self.assertIn(b"Next review: 2027-01-03 UTC", page())
+        self.assertNotIn(b"Log rehearsal", page())
+        self.assertEqual(exported()["study"]["due"], "2027-01-03")
+        current = self.practice_fields(page())
+        # A normal no-op save must not silently advance the schedule or history.
+        self.assertEqual(self.post_practice(1, current, **answer)[0], 303)
+        self.assertEqual(len(exported()["study"]["history"]), 1)
+        current = self.practice_fields(page())
+        self.assertEqual(self.post_practice(1, {**current, "operation":"review"})[0], 400)
+        # Review action may not smuggle answer text or an arbitrary due date.
+        self.assertEqual(self.post_practice(1, {**current, "operation":"review"}, **answer)[0], 400)
+        self.assertEqual(self.post_practice(1, {**current, "operation":"review"}, due="2030-01-01")[0], 400)
+
+        self.study_day = date(2027, 1, 3)
+        self.assertIn(b"1 review due", page())
+        self.assertIn(b"Log rehearsal", page())
+        self.assertIn(b"1 saved review candidate due", self.req("/match/career", 1)[2])
+        due = review_fields()
+        own = self.practice_fields(page())
+        other = self.practice_fields(page(2))
+        self.assertEqual(self.post_practice(2, due)[0], 403)
+        self.assertEqual(self.post_practice(2, {**other,"operation":"review","revision":due["revision"]})[0], 409)
+        self.assertEqual(self.post_practice(1, {**due,"listing":REF+"-other"})[0], 409)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(lambda _: self.post_practice(1, due)[0], range(2)), [303,409])
+        self.assertEqual(self.post_practice(1, own, **answer)[0], 409)
+        saved = exported()
+        self.assertEqual(saved["study"]["due"], "2027-01-06")
+        self.assertEqual(saved["outcome"], answer["outcome"])
+        self.assertEqual(saved["study"]["history"][-1], {"date":"2027-01-03","event":"Reviewed"})
+        self.assertNotIn(b"Verified fixture", page(2))
+        self.assertEqual(json.loads(self.req("/match/career/export", 2)[2]), [])
+        # 7 then 14 days, with capped history (no answer copies).
+        self.study_day = date(2027, 1, 6)
+        self.assertEqual(self.post_practice(1, review_fields())[0],303)
+        self.assertEqual(exported()["study"]["due"],"2027-01-13")
+        self.study_day = date(2027, 1, 13)
+        self.assertEqual(self.post_practice(1, review_fields())[0],303)
+        self.assertEqual(exported()["study"]["due"],"2027-01-27")
+        for _ in range(8):
+            self.study_day += timedelta(days=14)
+            self.assertEqual(self.post_practice(1, review_fields())[0],303)
+        self.assertEqual(len(exported()["study"]["history"]),8)
+        self.assertTrue(all(set(event)=={"date","event"} for event in exported()["study"]["history"]))
+
+        current = self.practice_fields(page())
+        self.assertEqual(self.post_practice(1,current,**{**answer,"stage":"Draft"})[0],303)
+        saved = exported()
+        self.assertIsNone(saved["study"]["due"])
+        self.assertNotIn(b"Log rehearsal",page())
+        current = self.practice_fields(page())
+        self.assertEqual(self.post_practice(1,current,**{**answer,"contribution":"Updated verified claim"})[0],303)
+        self.assertEqual(exported()["study"]["due"],(self.study_day+timedelta(days=1)).isoformat())
+        self.assertEqual(exported()["study"]["interval"],0)
+
+    def test_legacy_answer_and_archived_reviews_are_not_current_progress(self):
+        self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",
+            "Python APIs required.", "https://example.test")
+        route = "/match/interview?" + urlencode({"listing":REF})
+        fields = self.practice_fields(self.req(route,1)[2])
+        answer={"situation":"Synthetic context","contribution":"Wrote tests","outcome":"Passed tests","stage":"Rehearsed"}
+        self.assertEqual(self.post_practice(1,fields,**answer)[0],303)
+        # Simulate the previous gateway saving an answer without study metadata.
+        with closing(sqlite3.connect(self.career_dir / "career.sqlite")) as db, db:
+            data = json.loads(db.execute("SELECT value FROM private_career WHERE kind='practice'").fetchone()[0])
+            del data["study"]
+            db.execute("UPDATE private_career SET value=? WHERE kind='practice'",(json.dumps(data),))
+        current = self.req(route,1)[2]
+        self.assertIn(b"Review due", current)
+        self.assertIn(b"no previous review date",current)
+        review = self.practice_fields(current,"review")
+        self.assertEqual(self.post_practice(1,review)[0],303)
+        self.assertIn(b"Next review: 2027-01-03 UTC", self.req(route,1)[2])
+        self.study_day = date(2027,1,3)
+        current = self.req(route,1)[2]
+        self.assertIn(b"Rehearse a due answer",current)
+        review = self.practice_fields(current,"review")
+        self.workflow.listing_loader = lambda _: Listing("Backend developer","Fixture Co.",
+            "Kubernetes deployments required.", "https://example.test")
+        changed = self.req(route,1)[2]
+        self.assertIn(b"0 of 1 saved",changed)
+        self.assertIn(b"0 reviews due",changed)
+        self.assertIn(b"Earlier practice answers",changed)
+        self.assertIn(b"Recent practice activity",changed)
+        self.assertNotIn(b"Log rehearsal",changed)
+        self.assertEqual(self.post_practice(1,review)[0],409)
+        self.assertNotIn(b"Recent practice activity",self.req(route,2)[2])
 
     def test_practice_role_limit_bounds_account_not_other_users(self):
         self.workflow.listing_loader = lambda _: Listing("Backend developer", "Fixture Co.",

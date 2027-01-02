@@ -1,5 +1,6 @@
 """Private, local career planning based on published text and user-entered facts."""
 from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -15,6 +16,8 @@ PRACTICE_LIMIT = 120
 PRACTICE_ROLE_LIMIT = 30
 PRACTICE_TEXT_LIMIT = 400
 PRACTICE_STATES = {"Draft", "Rehearsed"}
+REVIEW_INTERVALS = (1, 3, 7, 14)
+PRACTICE_HISTORY_LIMIT = 8
 
 
 class PracticeConflict(Exception):
@@ -46,6 +49,42 @@ def _practice_text(value):
             ord(c) < 32 and c not in "\n\r\t" for c in value):
         raise ValueError("Enter at most 400 characters in each field.")
     return value.strip()
+
+
+def practice_today():
+    """A calendar day is UTC, consistently across devices."""
+    return datetime.now(timezone.utc).date()
+
+
+def practice_due(row, today):
+    """Legacy rehearsed answers are eligible for their first dated review."""
+    if row.get("stage") != "Rehearsed":
+        return False
+    due = row.get("study", {}).get("due")
+    return due is None or date.fromisoformat(due) <= today
+
+
+def practice_next(questions, current, today):
+    """Recommend a current prompt only: unanswered, draft, then oldest review."""
+    for prompt in questions:
+        if prompt not in current:
+            return prompt, "Start an unanswered prompt"
+    for prompt in questions:
+        if current[prompt]["stage"] == "Draft":
+            return prompt, "Finish a draft answer"
+    due = [prompt for prompt in questions if practice_due(current[prompt], today)]
+    if due:
+        return min(due, key=lambda prompt: current[prompt].get("study", {}).get("due") or ""), "Rehearse a due answer"
+    return None, None
+
+
+def _study_update(previous, action, today, interval=None):
+    old = previous.get("study", {}) if previous else {}
+    history = [*old.get("history", []), {"date": today.isoformat(), "event": action}]
+    return {"history": history[-PRACTICE_HISTORY_LIMIT:],
+            "interval": interval,
+            "due": (today + timedelta(days=REVIEW_INTERVALS[interval])).isoformat()
+                   if interval is not None else None}
 
 
 class CareerWorkspace:
@@ -144,9 +183,19 @@ class CareerWorkspace:
             previous = next((row for row in records if row["prompt"] == prompt and row["listing"] == ref), None)
             if (previous["revision"] if previous else "new") != revision:
                 raise PracticeConflict()
-            record = json.dumps({"listing": ref, "role": role, "requirement": requirement,
-                "situation": situation, "contribution": contribution, "outcome": outcome,
-                "revision": token_hex(16)}, ensure_ascii=False, separators=(",", ":"))
+            fields = {"listing": ref, "role": role, "requirement": requirement,
+                      "situation": situation, "contribution": contribution, "outcome": outcome}
+            changed = (previous is None or previous["stage"] != stage or any(
+                previous[key] != value for key, value in fields.items()))
+            # Editing or returning to a draft resets the schedule. Saving the same
+            # answer does not silently count as another rehearsal.
+            study = (_study_update(previous, "Rehearsed" if stage == "Rehearsed" else "Draft saved",
+                                   practice_today(), 0 if stage == "Rehearsed" else None)
+                     if changed else previous.get("study"))
+            payload = {**fields, "revision": token_hex(16)}
+            if study is not None:
+                payload["study"] = study
+            record = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             if previous is None:
                 if len(records) >= PRACTICE_LIMIT:
                     raise ValueError("Delete an old practice answer before adding another.")
@@ -158,6 +207,27 @@ class CareerWorkspace:
             else:
                 db.execute("UPDATE private_career SET value=?, status=? WHERE account=? AND id=? AND kind='practice'",
                            (record, stage, account, prompt))
+
+    def review_practice(self, account, ref, prompt, revision):
+        """Log an explicit rehearsal only when due; never change answer text."""
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("PRAGMA secure_delete = ON")
+            db.execute("BEGIN IMMEDIATE")
+            _career_schema(db)
+            previous = next((row for row in _practice_rows(db, account)
+                             if row["prompt"] == prompt and row["listing"] == ref), None)
+            if previous is None or previous["revision"] != revision:
+                raise PracticeConflict()
+            today = practice_today()
+            if not practice_due(previous, today):
+                raise ValueError("Only a rehearsed answer due for review can advance its schedule.")
+            interval = previous.get("study", {}).get("interval")
+            interval = 0 if interval is None else min(interval + 1, len(REVIEW_INTERVALS) - 1)
+            payload = {key: value for key, value in previous.items() if key not in {"prompt", "stage"}}
+            payload["study"] = _study_update(previous, "Reviewed", today, interval)
+            payload["revision"] = token_hex(16)
+            db.execute("UPDATE private_career SET value=? WHERE account=? AND id=? AND kind='practice'",
+                       (json.dumps(payload, ensure_ascii=False, separators=(",", ":")), account, prompt))
 
     def delete_practice(self, account, ref, prompt, revision):
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
