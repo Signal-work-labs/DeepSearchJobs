@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from matcher_adapter import csrf_token, verify_csrf
 from matcher_career import (STATUSES, PRACTICE_TEXT_LIMIT, PracticeConflict,
-                            practice_prompt_id, role_fit, salary_evidence)
+                            practice_due, practice_next, practice_prompt_id, practice_today, role_fit, salary_evidence)
 from matcher_pdf_sections import source_pdf_sections
 from matcher_pdf_layout import arranged_pdf_layout
 from matcher_listings import ORIGIN, PATH
@@ -30,7 +30,7 @@ STYLE = b""".practice-note{margin-bottom:.7rem}.practice-prompt q{overflow-wrap:
 .practice-prompt{scroll-margin-top:1rem}.practice-prompt h2{margin-top:0}.practice-prompt .answer-fields{display:grid;gap:.6rem}
 .practice-prompt .answer-fields>div{min-width:0}.practice-prompt .answer-fields label{margin-top:0}
 .practice-progress{display:flex;flex-wrap:wrap;gap:.55rem 1.2rem;align-items:center;background:var(--shade);border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem}
-.practice-progress p{margin:0}.practice-progress progress{width:100%;max-width:16rem;height:.8rem;accent-color:var(--accent)}
+.practice-progress p{margin:0}.practice-history ol{padding-left:1.25rem}.practice-history li{overflow-wrap:anywhere}.practice-progress progress{width:100%;max-width:16rem;height:.8rem;accent-color:var(--accent)}
 .practice-prompt .status{font-weight:650;color:var(--accent);margin-bottom:.3rem}.practice-archive dd{margin:0 0 .65rem;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(min-width:75rem){.practice-prompt .answer-fields{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .pdf-review{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:.75rem;align-items:start}
@@ -218,8 +218,8 @@ class Handler(BaseHTTPRequestHandler):
             allowed = (base, base | {"situation", "contribution", "outcome", "stage"})
             if fields.get("operation") == "save" and set(fields) != allowed[1]:
                 raise ValueError("Missing practice answer fields.")
-            if fields.get("operation") == "delete" and set(fields) != allowed[0]:
-                raise ValueError("Invalid practice deletion.")
+            if fields.get("operation") in {"delete", "review"} and set(fields) != allowed[0]:
+                raise ValueError("Invalid practice action fields.")
         if set(fields) not in allowed:
             raise ValueError("Invalid form fields.")
         if not verify_csrf(fields["csrf"], self.server.secret, self.identity.key, route, self.identity.session):
@@ -395,7 +395,31 @@ class Handler(BaseHTTPRequestHandler):
             "listing": ref, "back": back, "prompt": record["prompt"],
             "revision": record["revision"], "operation": "delete"}, subtle=True)
 
-    def practice_editor(self, ref, back, prompt, record):
+    def practice_history(self, record):
+        history = record.get("study", {}).get("history", [])
+        if not history:
+            return ""
+        events = "".join(f'<li>{escape(event["date"])} UTC · {escape(event["event"])}</li>'
+                         for event in reversed(history))
+        return ('<details class="practice-history"><summary>Recent practice activity</summary>'
+                '<p class="muted">Dates and actions only, not old copies of your answers.</p>'
+                f'<ol>{events}</ol></details>')
+
+    def practice_review(self, ref, back, record, today):
+        if not record or record["stage"] != "Rehearsed":
+            return ""
+        due = record.get("study", {}).get("due")
+        if practice_due(record, today):
+            schedule = (f'Review due · scheduled {escape(due)} UTC' if due else
+                        "Review due · no previous review date")
+            form = self.form("/match/interview/save", "Log rehearsal", fields={
+                "listing": ref, "back": back, "prompt": record["prompt"],
+                "revision": record["revision"], "operation": "review"}, subtle=True)
+            return (f'<p class="status">{schedule}</p>'
+                    '<p class="muted">Rehearse the saved answer aloud before logging it.</p>' + form)
+        return f'<p class="muted">Next review: {escape(due)} UTC. You can rehearse early without changing the schedule.</p>'
+
+    def practice_editor(self, ref, back, prompt, record, today):
         if self.server.career is None:
             return '<p class="muted">Practice storage is unavailable. You can still rehearse aloud.</p>'
         values = record or {}
@@ -425,6 +449,8 @@ class Handler(BaseHTTPRequestHandler):
             "operation": "save"}, inner='<div class="answer-fields">' + "".join(controls) + '</div>' + status_dropdown)
         return (f'<p class="status">{"Saved · " + escape(state) if record else "Not answered yet"}</p>'
                 f'<p class="next">{escape(feedback)} Your status is self-assessed, not a score.</p>' + form +
+                self.practice_review(ref, back, record, today) +
+                (self.practice_history(record) if record else "") +
                 ('<details><summary>Delete saved answer</summary>' + self.practice_delete_form(ref, back, record)
                  + '</details>' if record else ''))
 
@@ -440,7 +466,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 ("outcome", "Result and evidence")))
             cards.append(f'<section class="practice-archive" id="prompt-{row["prompt"]}">'
                          f'<h3>{escape(row["role"])}</h3>{quote}<p class="muted">{escape(row["stage"])} · Saved earlier</p>'
-                         f'<dl>{fields}</dl><details><summary>Delete saved answer</summary>'
+                         f'<dl>{fields}</dl>' + self.practice_history(row) + '<details><summary>Delete saved answer</summary>'
                          + self.practice_delete_form(ref, back, row) + '</details></section>')
         return ('<h2>Earlier practice answers</h2><p>These prompts are no longer current. Your notes remain available; '
                 'they are not used as current listing evidence or counted in your current progress.</p>' + "".join(cards))
@@ -461,14 +487,17 @@ class Handler(BaseHTTPRequestHandler):
                 remaining = bank.delete_practice(account, ref, prompt, revision)
                 # The last answer might have been the only way to reopen an expired role.
                 return self.respond(303, b"", location=link if remaining else "/match/career#practice")
-            if fields["operation"] != "save":
+            if fields["operation"] not in {"save", "review"}:
                 raise ValueError("Invalid practice action.")
             items, records = bank.edit(account, "list", ""), bank.practices(account, ref)
             _, _, role, questions = self.practice_context(ref, items, flow, records)
             if not role or prompt not in questions:
                 raise PracticeConflict()
-            bank.save_practice(account, ref, prompt, role, questions[prompt][0], revision,
-                               fields["situation"], fields["contribution"], fields["outcome"], fields["stage"])
+            if fields["operation"] == "review":
+                bank.review_practice(account, ref, prompt, revision)
+            else:
+                bank.save_practice(account, ref, prompt, role, questions[prompt][0], revision,
+                                   fields["situation"], fields["contribution"], fields["outcome"], fields["stage"])
         except PracticeConflict:
             return self.page("Practice changed",
                              '<p>Your answer was not changed. The listing or saved answer may have changed in another tab. '
@@ -521,15 +550,24 @@ class Handler(BaseHTTPRequestHandler):
         answers = {row["prompt"]: row for row in records}
         current = {prompt: answers[prompt] for prompt in questions if prompt in answers}
         rehearsed = sum(row["stage"] == "Rehearsed" for row in current.values())
+        today = practice_today()
+        due_count = sum(practice_due(row, today) for row in current.values())
         progress = (f'<section class="practice-progress" aria-label="Practice progress"><p><strong>'
                     f'{len(current)} of {len(questions)} saved · {rehearsed} rehearsed</strong></p>'
                     f'<progress aria-label="Saved prompts" value="{len(current)}" max="{len(questions)}">'
-                    f'{len(current)} of {len(questions)}</progress><p class="muted">Your own marks, not an assessment.</p></section>'
+                    f'{len(current)} of {len(questions)}</progress>'
+                    f'<p>{len(questions)-len(current)} unanswered · {len(current)-rehearsed} '
+                    f'{"draft" if len(current)-rehearsed == 1 else "drafts"} · {due_count} '
+                    f'{"review" if due_count == 1 else "reviews"} due</p>'
+                    '<p class="muted">Your own marks, not an assessment. Reviews use UTC dates and 1, 3, 7, then 14-day intervals.</p></section>'
                     if bank else "")
         if bank:
-            next_prompt = next((prompt for prompt in questions if current.get(prompt, {}).get("stage") != "Rehearsed"), None)
+            next_prompt, reason = practice_next(questions, current, today)
             if next_prompt:
-                progress += f'<p><a class="button" href="#prompt-{next_prompt}">Continue practice</a></p>'
+                progress += (f'<p class="next"><strong>Next practice:</strong> {escape(reason)}. '
+                             f'<a class="button" href="#prompt-{next_prompt}">Continue practice</a></p>')
+            else:
+                progress += '<p class="next">All current prompts rehearsed; no reviews due. Return on your next review date.</p>'
         for i, (prompt, (requirement, matched)) in enumerate(questions.items(), 1):
             if requirement:
                 fact = (f'<p><strong>Saved example to check:</strong> {escape(matched[0])}</p>'
@@ -548,7 +586,7 @@ class Handler(BaseHTTPRequestHandler):
                             '<p>Describe a relevant project: what problem did you own, what did you do, '
                             'and how do you know it worked?</p>')
             prompts.append(f'<section class="practice-prompt" id="prompt-{prompt}" tabindex="-1">' + question
-                           + self.practice_editor(ref, back, prompt, current.get(prompt)) + '</section>')
+                           + self.practice_editor(ref, back, prompt, current.get(prompt), today) + '</section>')
         archive = self.archived_practice(ref, back, [row for row in records if row["prompt"] not in questions])
         tracker = ("Tracker status: " + escape(saved[1]) if saved else
                    "Not saved to your application tracker. You can practise without saving.")
@@ -606,7 +644,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise LookupError("Not found.")
             records = [{"kind": kind, "value": value, "status": status} for _,kind,value,status in items]
             records.extend({"kind": "practice", "value": {k: row[k] for k in (
-                "listing", "role", "requirement", "situation", "contribution", "outcome")}, "status": row["stage"]}
+                "listing", "role", "requirement", "situation", "contribution", "outcome")} |
+                ({"study": row["study"]} if "study" in row else {}), "status": row["stage"]}
                 for row in bank.practices(account))
             return self.respond(200, json.dumps(records, ensure_ascii=False), "application/json", download="career-workspace.json")
         if route == "/match/interview":
@@ -681,12 +720,15 @@ class Handler(BaseHTTPRequestHandler):
         for row in bank.practices(account):
             practice_groups.setdefault(row["listing"], []).append(row)
         practice_cards = []
+        today = practice_today()
         for ref, rows in practice_groups.items():
             completed = sum(row["stage"] == "Rehearsed" for row in rows)
+            reviews = sum(practice_due(row, today) for row in rows)
             link = self.listing_link("/match/interview", ref, "/jobs")
             practice_cards.append(f'<section><h3>{escape(rows[0]["role"])}</h3>'
                                   f'<p>{len(rows)} saved {"answer" if len(rows) == 1 else "answers"} · {completed} marked rehearsed '
                                   '(includes earlier prompts)</p>'
+                                  f'<p>{reviews} saved review {"candidate" if reviews == 1 else "candidates"} due. Reopen to check current prompts.</p>'
                                   f'<a class="button" href="{escape(link,quote=True)}">Resume practice</a></section>')
         for ident, kind, value, status in items:
             remove = self.form("/match/career/save", "Delete", fields={"action":"remove", "value":ident}, subtle=True)

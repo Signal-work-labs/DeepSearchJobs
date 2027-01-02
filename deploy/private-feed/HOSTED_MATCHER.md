@@ -190,12 +190,26 @@ saved answer still cannot be opened. Answer changes and deletion require the
 current revision, rejecting stale-tab overwrites. Limits: 400 characters per
 field, 120 saved answers and 30 roles per account.
 
+Current prompts show separate unanswered, draft, rehearsed and due-review
+counts. Next practice prioritizes an unanswered prompt, then a draft, then
+the oldest due rehearsal. Rehearsed answers receive a first review date one
+day later; logging a due rehearsal explicitly advances to 3, 7, then 14-day
+intervals (UTC calendar days). Editing an answer marked rehearsed resets it
+to one day; mark it Draft if another revision is needed. Saving unchanged
+text does not advance the schedule. Earlier answers outside the current
+listing requirements remain archived and do not count toward current
+progress. Legacy rehearsed answers without review metadata can start their
+schedule by logging a rehearsal. Up to eight dates/action labels per answer
+are kept, never prior answer copies. Review logging uses the same current
+revision and private owner boundary as saving or deleting. These are
+self-directed study cues, not grades or interview predictions.
+
 Answers are stored only on explicit Save in the same private career database,
 not in temporary résumé drafts, browser local storage, worker files, or
 a new service. The public listing is rechecked by its existing identifier
 when saving; answer text is never attached to that request. Nothing is sent
 to a model, employer or external tracker. Existing PDF and résumé flows are
-unchanged. Export includes interview answers; deleting a single saved answer
+unchanged. Export includes interview answers and their saved review metadata; deleting a single saved answer
 or clearing career data removes the applicable active rows. The existing
 backup-retention disclosure applies.
 
@@ -235,5 +249,7 @@ so the practice-specific resume/edit view is only available on the new
 gateway. Do not discard the career volume to roll back. Preserve the
 consistent database backup, test owner-scoped export and clear on a
 disposable copy, and roll forward to restore the structured practice view.
+An older gateway may overwrite review metadata when editing an answer; it
+preserves the current answer and does not rely on the new fields to delete it.
 The paired release guard and verified zero-active-draft maintenance
 requirements are unchanged.
